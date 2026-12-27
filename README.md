@@ -1,50 +1,58 @@
-# HexCoach · 美服海克斯大乱斗（ARAM: Mayhem）全自动副屏战术台
+# HexCoach · Automated Dual-Monitor Assistant for ARAM: Mayhem
 
-专为 **双显示器 + 海克斯大乱斗（ARAM: Mayhem）** 定制的本地全自动选牌、单卡重随（Reroll）与阵容克制决策工具。原生兼容 **美服海外简中（`zh_MY`）、繁中（`zh_TW`）、国服简中（`zh_CN`）与英文（`en_US`）** 客户端。
+**English** | [简体中文](./README.zh-CN.md)
 
-📖 **详细图文操作说明与常见问题请查阅：[使用指南.md](./使用指南.md)**
+A local, zero-touch augment pick, per-slot reroll EV, and team-comp counter assistant built for **dual-monitor League of Legends ARAM: Mayhem** (Queue `2400`). Natively supports **`en_US`**, **`zh_MY`** (NA/overseas Simplified Chinese), **`zh_TW`**, and **`zh_CN`** clients.
 
-## 核心特性
+📖 **Detailed User Guide (Chinese): [使用指南.md](./使用指南.md)** | **Single-Monitor Transparent Overlay Roadmap: [docs/overlay-plan.md](./docs/overlay-plan.md)**
 
-1. **双屏全自动 + 语音播报（零切屏、零干扰）**：
-   - 主屏 **无边框（Borderless）** 安心打游戏（纯只读截图 + 官方本地接口，零注入、零内存读取、不掉帧）。
-   - 弹出三选一或单卡重随时，副屏实时刷新评级，**耳机直接语音播报**该锁哪张、先免费刷哪张。
-2. **自动同步双方 10 人阵容 & 选人替补席推荐**：
-   - 选人阶段通过本地 LCU 接口读取当前阵容与替补席（Bench），按单英雄胜率 + 阵容缺口（补前排 / 补 AD·AP 平衡）自动排序。
-   - 对局中通过 Riot 官方本地只读接口 `127.0.0.1:2999` 自动同步我方 5 人与敌方 5 人英雄，实时生成克制诊断标签。
-3. **四语种低负载 OCR + 被动光标选牌记忆**：
-   - 单线程 `RapidOCR` + 缩略图差分检测（画面静止时几乎 0 开销），同时识别 `zh_MY` / `zh_TW` / `zh_CN` / `en_US` 海克斯卡名，自动过滤属性碎片。
-   - 选牌弹窗关闭时，根据关闭前光标实际停留/点击的卡槽自动记录本局已拿海克斯，并在后续轮次计算体系协同加分与机制冲突扣分（如《返璞归真》封印大招预警）。
-4. **海克斯大乱斗专属单槽重随期望（Per-Slot Reroll EV）引擎**：
-   - 针对本模式“每轮每槽独立 1 次免费刷新、不跨轮保留”的规则，精确计算保底留卡 + 其余槽免费冲上限的联合超越概率与最后一刷净期望（`+EV`），直接给出 `天花板神卡 · 直接锁`、`保底锁住 · 先别刷`、`免费刷这张冲上限`、`搏最后一刷 (+EV)` 等明确指令。
-5. **全自动增量热更新 + 美服大版本首日衔接**：
-   - 启动时秒加载本地缓存，后台异步通过 4KB `SHA-256` 清单与 HTTP `ETag` 增量检查更新；长驻期间**仅在非对局闲时**每 6 小时自动巡检并原子热替换。
-   - 遇到美服比统计库早更新 1~2 天的大版本首日，自动拉取 CommunityDragon 最新四语种海克斯译名保障新卡 OCR 正常识别，并加密至每 1 小时追更统计库；副屏右上角亦提供 **`🔄 检查更新`** 一键刷新按钮。
-6. **本地 RTX 4070 VTuber 语音播报（IndexTTS-2.5 离线语音包）**：
-   - 预置 **`🌸 东雪莲`、`🐱 永雏塔菲`、`🦈 七海Nana7mi`、`🩶 灰泽满`、`🎀 阿梓`、`🍵 奶绿`** 6 位主播参考干声与专属人设台词，支持实时语速调节（`0.85x–1.1x`），也可将任意 5~10 秒干声放入 `voices/custom/` 自动添加自定义角色。
-   - 打游戏期间直接毫秒级拼接本地预生成的 `.wav` 片段，**0% 显存占用、0 延迟**；副屏一键生成全量离线语音包（支持断点续传），可选开启「缺词现合」（120 秒空闲自动卸载释放显存）。
+## Key Features
 
-## 一键启动
+1. **Zero-Touch Dual-Monitor + Voice Callouts**:
+   - Play safely on your primary monitor in **Borderless** mode (read-only screen capture + official local APIs; zero DLL injection, zero memory reading, zero frame drops).
+   - Whenever 3 augment choices or a reroll appear, the secondary dashboard updates live and **voice callouts tell you straight in your headset** which card to lock and which slots to reroll first.
+2. **Live 10-Player Comp Sync & Champ Select Bench Ranking**:
+   - During champ select, reads your lobby and bench via the local LCU API and ranks bench champions by win rate plus team-comp needs (frontline, AD/AP balance, etc.).
+   - In game, automatically syncs both 5-player teams via Riot's official read-only Live Client Data API (`127.0.0.1:2999`) to generate real-time counter diagnostics.
+3. **4-Locale Low-Overhead OCR + Passive Cursor Pick Memory**:
+   - Single-threaded `RapidOCR` with thumbnail diffing (~0 overhead on static frames) recognizes `en_US`, `zh_MY`, `zh_TW`, and `zh_CN` augment titles while automatically filtering stat shards.
+   - When the selection screen closes, passively records the augment slot your cursor hovered/clicked so future rounds factor in synergy bonuses and conflict warnings (e.g., *Back to Basics* sealing your ultimate).
+4. **Per-Slot Reroll EV Engine**:
+   - Modeled specifically for ARAM: Mayhem's rule of 1 independent free reroll per slot per round (no carryover). Computes backup-lock + joint upgrade probability and last-roll net expected value (`+EV`), giving clear **PICK**, **BACKUP**, **REROLL**, or **GAMBLE (+EV)** instructions.
+5. **Incremental Hot-Swap Sync + NA Day-1 Patch Bridge**:
+   - Loads cached stats instantly on startup and checks for updates asynchronously using a 4 KB `SHA-256` manifest and HTTP `ETag` caching. While running idle (never mid-match), refreshes every 6 hours with atomic hot-swapping.
+   - On NA patch mornings when the game updates 1–2 days ahead of the stats dataset, automatically pulls 4-locale augment names from CommunityDragon to keep OCR working and polls every 1 hour until new stats land. A one-click **`🔄`** refresh button is also available in the dashboard header.
+6. **Zero-GPU Offline VTuber Voice Packs (IndexTTS-2.5 + GPT-SoVITS v2Pro)**:
+   - Includes 6 built-in VTuber personas with custom catchphrases and live playback speed control (`0.85x–1.1x`): **Azuma (东雪莲, GPT-SoVITS v2Pro)**, **Taffy (永雏塔菲)**, **Nana7mi (七海Nana7mi)**, **Hazel (灰泽满)**, **Azusa (阿梓)**, and **Nailv (奶绿)**. Drop any 5–10 s clean dry vocal into `voices/custom/` to add your own voice automatically.
+   - During matches, stitches pre-generated local `.wav` clips in milliseconds with **0% GPU/VRAM usage**. Generate full offline packs with one click (resumable), and optionally enable on-demand live synthesis (auto-unloads after 120 s idle).
+   - Pre-built voice packs and offline data caches can be downloaded directly from [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) and extracted to the repository root.
 
-1. 将游戏内视频模式设为 **无边框（Borderless）**。
-2. 双击运行 **`start.bat`**（或在终端执行 `.\.venv\Scripts\python.exe -m hextool`）。
-3. 将自动打开的 `http://127.0.0.1:8765` 拖到 **副屏**，点击一次右上角 **`🔊 试听/激活语音`** 即可开始游戏。
+## Quick Start
 
-数据日常会自动在后台增量热更新；如需命令行单独触发检查或强制重下：
+1. Set League of Legends display mode to **Borderless**.
+2. *(Optional)* Download the pre-built voice packs and offline data bundle from [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) and extract into the repository root:
+   ```powershell
+   Expand-Archive .\hexcoach-voice-packs.zip -DestinationPath . -Force
+   Expand-Archive .\hexcoach-data-cache.zip -DestinationPath . -Force
+   ```
+3. Double-click **`start.bat`** (or run `.\.venv\Scripts\python.exe -m hextool`).
+4. Drag `http://127.0.0.1:8765` onto your **secondary monitor** and click the audio preview/activate button once to unlock browser playback.
+
+Stats sync incrementally in the background during normal use. To trigger a manual check or forced redownload from the CLI:
 
 ```powershell
-.\.venv\Scripts\python.exe -m hextool --sync-only   # 极速增量检查更新后退出
-.\.venv\Scripts\python.exe -m hextool --sync        # 强制全量重下并启动
+.\.venv\Scripts\python.exe -m hextool --sync-only   # Fast incremental check and exit
+.\.venv\Scripts\python.exe -m hextool --sync        # Force full redownload and launch
 ```
 
-## 数据来源与致谢
+## Data Sources & Acknowledgments
 
-- 海克斯大乱斗对局胜率与核心三件套统计数据：[czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)（CC BY-NC 4.0，仅供个人非商业使用）
-- 多语种海克斯 ID 映射参考：[czgreat/aramhex](https://github.com/czgreat/aramhex)（MIT）
-- 英雄基础属性、定位与 CDN 头像图标：Riot Data Dragon & CommunityDragon
+- ARAM: Mayhem win-rate and core-item statistics: [czgreat/aramhex-data](https://github.com/czgreat/aramhex-data) (CC BY-NC 4.0, personal non-commercial use only)
+- Multi-locale augment ID mapping reference: [czgreat/aramhex](https://github.com/czgreat/aramhex) (MIT)
+- Champion base stats, classes, and CDN icons: Riot Data Dragon & CommunityDragon
 
-## 开源协议
+## License
 
-- 本项目源代码采用 **[MIT License](./LICENSE)** 开源。
-- 运行时自动拉取的统计数据来自 [czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)，遵循其 **CC BY-NC 4.0** 协议（仅供个人非商业使用）。
-- 可选的本地 TTS 引擎、模型权重与第三方参考干声各自遵循其原始许可与版权归属，仅限个人学习与非商业娱乐使用。
+- Source code in this repository is licensed under the **[MIT License](./LICENSE)**.
+- Statistics fetched at runtime from [czgreat/aramhex-data](https://github.com/czgreat/aramhex-data) are governed by **CC BY-NC 4.0** (personal non-commercial use only).
+- Optional local TTS engines, model weights, and third-party reference voice clips remain subject to their respective original licenses and copyrights and are intended strictly for personal, non-commercial use.
