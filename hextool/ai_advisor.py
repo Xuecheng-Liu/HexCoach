@@ -13,15 +13,18 @@ Architecture guarantees:
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import threading
 import time
+from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse
 
 import requests
@@ -62,7 +65,58 @@ def _is_local_base_url(base_url: str) -> bool:
         host = (urlparse(raw).hostname or "").strip().lower()
     except Exception:
         return False
-    return host in {"127.0.0.1", "localhost", "::1"}
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _is_local_or_private_host(hostname: str) -> bool:
+    host = (hostname or "").strip().lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_loopback or ip.is_private
+    except ValueError:
+        return False
+
+
+def validate_ai_base_url(base_url: str, provider: str) -> str:
+    """Validate custom LLM base URLs to block SSRF, metadata IPs, and unsafe schemes."""
+    raw = (base_url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"Unsupported URL scheme: {scheme or 'none'}")
+    if parsed.username or parsed.password:
+        raise ValueError("Base URL must not embed credentials")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("Base URL must include a valid hostname")
+
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+
+    if ip is not None and (ip.is_link_local or ip.is_unspecified or ip.is_multicast):
+        raise ValueError(f"Disallowed target IP address: {host}")
+
+    is_local_lan = _is_local_or_private_host(host)
+    prov = (provider or "gemini").strip().lower()
+    if prov == "ollama":
+        if not is_local_lan:
+            raise ValueError("Ollama base URL must point to localhost or a private LAN address")
+    elif scheme == "http" and not is_local_lan:
+        raise ValueError("Remote AI base URLs must use HTTPS")
+
+    return raw.rstrip("/")
 
 
 def _normalize_ollama_base(base_url: str) -> str:
@@ -88,6 +142,7 @@ _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _TRACE_MAX_BYTES = 5 * 1024 * 1024
 _TRACE_KEEP_LINES = 200
 _WARMUP_DEBOUNCE_SEC = 120.0
+MAX_CACHE_ENTRIES = 128
 
 _PURE_AP_ITEM_PATTERNS: tuple[str, ...] = (
     "中娅沙漏", "金身", "灭世者的死亡之帽", "大帽", "虚空之杖", "法穿棒",
@@ -367,11 +422,12 @@ class AIAdvisor:
         self._on_update = on_update
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-advisor")
+        self._maint_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ai-maint")
         self._config = self._load_config()
         self._last_warmup_at: float = 0.0
 
-        self._item_cache: dict[str, dict[str, Any]] = {}
-        self._augment_cache: dict[str, dict[str, Any]] = {}
+        self._item_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._augment_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._item_state: dict[str, Any] = self._empty_slot_state()
         self._augment_state: dict[str, Any] = self._empty_slot_state()
         self._usage: dict[str, Any] = {
@@ -400,7 +456,7 @@ class AIAdvisor:
     # ------------------------------------------------------------------
 
     def _load_config(self) -> dict[str, Any]:
-        base = {
+        base: dict[str, Any] = {
             "enabled": False,
             "provider": "gemini",
             "model": "gemini-3.5-flash-lite",
@@ -478,8 +534,16 @@ class AIAdvisor:
         cfg = self._effective_config()
         return bool(cfg["enabled"] and (cfg["api_key"] or not _requires_api_key(cfg)))
 
+    @staticmethod
+    def _lru_put(cache: OrderedDict[str, dict[str, Any]], key: str, value: dict[str, Any]) -> None:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
+
     def list_ollama_models(self, base_url: str = "") -> list[str]:
-        endpoint = f"{_normalize_ollama_base(base_url)}/api/tags"
+        safe_base = validate_ai_base_url(base_url, "ollama")
+        endpoint = f"{_normalize_ollama_base(safe_base)}/api/tags"
         try:
             resp = requests.get(endpoint, timeout=1.5)
             if not resp.ok:
@@ -502,7 +566,8 @@ class AIAdvisor:
             if (now - self._last_warmup_at) < _WARMUP_DEBOUNCE_SEC:
                 return False
             self._last_warmup_at = now
-        endpoint = f"{_normalize_ollama_base(str(cfg.get('base_url') or ''))}/api/generate"
+        safe_base = validate_ai_base_url(str(cfg.get("base_url") or ""), "ollama")
+        endpoint = f"{_normalize_ollama_base(safe_base)}/api/generate"
         model = str(cfg.get("model") or DEFAULT_MODEL_BY_PROVIDER["ollama"]).strip()
 
         def _do_warmup() -> None:
@@ -521,7 +586,7 @@ class AIAdvisor:
             except Exception as exc:
                 log.debug("Ollama warmup skipped: %s", exc)
 
-        self._executor.submit(_do_warmup)
+        self._maint_executor.submit(_do_warmup)
         return True
 
     def unload_ollama(self) -> bool:
@@ -529,7 +594,8 @@ class AIAdvisor:
         cfg = self._effective_config()
         if cfg.get("provider") != "ollama":
             return False
-        endpoint = f"{_normalize_ollama_base(str(cfg.get('base_url') or ''))}/api/generate"
+        safe_base = validate_ai_base_url(str(cfg.get("base_url") or ""), "ollama")
+        endpoint = f"{_normalize_ollama_base(safe_base)}/api/generate"
         model = str(cfg.get("model") or DEFAULT_MODEL_BY_PROVIDER["ollama"]).strip()
 
         def _do_unload() -> None:
@@ -547,7 +613,7 @@ class AIAdvisor:
             except Exception as exc:
                 log.debug("Ollama unload skipped: %s", exc)
 
-        self._executor.submit(_do_unload)
+        self._maint_executor.submit(_do_unload)
         return True
 
     def _append_trace(self, record: dict[str, Any]) -> None:
@@ -588,13 +654,19 @@ class AIAdvisor:
         return {}
 
     def _save_monthly_usage(self) -> None:
+        tmp = self.usage_path.with_name(f".{self.usage_path.name}.{os.getpid()}.{threading.get_ident()}.part")
         try:
             self.usage_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.usage_path.with_name(f".{self.usage_path.name}.part")
             tmp.write_text(json.dumps(self._monthly_store, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.usage_path)
         except Exception as exc:
             log.debug("Failed saving AI usage %s: %s", self.usage_path, exc)
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
 
     def _ensure_month_bucket(self) -> tuple[str, dict[str, Any]]:
         ym = _current_month_key()
@@ -663,6 +735,8 @@ class AIAdvisor:
                 cur["model"] = m or DEFAULT_MODEL_BY_PROVIDER[cur["provider"]]
             if "base_url" in patch and patch["base_url"] is not None:
                 cur["base_url"] = str(patch["base_url"]).strip()
+            if cur["base_url"]:
+                cur["base_url"] = validate_ai_base_url(cur["base_url"], cur["provider"])
             if "timeout_sec" in patch and patch["timeout_sec"] is not None:
                 cur["timeout_sec"] = max(2.0, min(60.0, float(patch["timeout_sec"])))
             if "augment_auto_mode" in patch and patch["augment_auto_mode"] is not None:
@@ -677,9 +751,18 @@ class AIAdvisor:
 
             self._config = cur
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.config_path.with_name(f".{self.config_path.name}.part")
-            tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(self.config_path)
+            tmp = self.config_path.with_name(f".{self.config_path.name}.{os.getpid()}.{threading.get_ident()}.part")
+            try:
+                tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(tmp, 0o600)
+                tmp.replace(self.config_path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
 
             if not cur["enabled"]:
                 self._item_state["status"] = "disabled"
@@ -790,7 +873,7 @@ class AIAdvisor:
             raise RuntimeError("未配置 API Key")
         model = str(cfg.get("model") or DEFAULT_MODEL_BY_PROVIDER[provider]).strip()
         timeout = float(cfg.get("timeout_sec") or 12.0)
-        base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
+        base_url = validate_ai_base_url(str(cfg.get("base_url") or ""), provider)
 
         resp_status = ""
         is_local = provider == "ollama"
@@ -818,7 +901,9 @@ class AIAdvisor:
                 },
                 "generation_config": gen_cfg,
             }
-            resp = requests.post(endpoint, headers=headers, json=payload, timeout=max(timeout, 10.0))
+            resp = requests.post(
+                endpoint, headers=headers, json=payload, timeout=max(timeout, 10.0)
+            )  # nosec B113
             if not resp.ok:
                 err_detail = ""
                 try:
@@ -927,6 +1012,7 @@ class AIAdvisor:
         is_en = ui_lang == "en"
         ok_msg = "Connected" if is_en else "连接成功"
         cfg = self._effective_config(override_cfg)
+        validate_ai_base_url(str(cfg.get("base_url") or ""), str(cfg.get("provider") or "gemini"))
         ping_thinking = "minimal" if "flash-lite" in str(cfg.get("model") or "").lower() else "low"
         try:
             data, latency_ms = self._call_llm_json(
@@ -1067,27 +1153,31 @@ class AIAdvisor:
         lang = "en" if ui_lang == "en" else "zh"
         fp_source = cache_key if cache_key is not None else context
         fp = _fingerprint({"kind": "item", "model": cfg["model"], "lang": lang, "ctx": fp_source, "legal": sorted(legal_set)})
+        cache_hit = False
         with self._lock:
             if not force and fp in self._item_cache:
+                self._item_cache.move_to_end(fp)
                 self._usage["cache_hits"] += 1
                 _, bucket = self._ensure_month_bucket()
                 bucket["cache_hits"] += 1
                 self._save_monthly_usage()
                 self._item_state = dict(self._item_cache[fp])
-                self._notify()
+                cache_hit = True
+            elif not force and self._item_state.get("status") == "loading" and self._item_state.get("fingerprint") == fp:
                 return False
-            if not force and self._item_state.get("status") == "loading" and self._item_state.get("fingerprint") == fp:
-                return False
-            self._item_state = {
-                "status": "loading",
-                "fingerprint": fp,
-                "updated_at": time.time(),
-                "latency_ms": 0,
-                "model": cfg["model"],
-                "error": "",
-                "data": self._item_state.get("data"),
-            }
+            else:
+                self._item_state = {
+                    "status": "loading",
+                    "fingerprint": fp,
+                    "updated_at": time.time(),
+                    "latency_ms": 0,
+                    "model": cfg["model"],
+                    "error": "",
+                    "data": self._item_state.get("data"),
+                }
         self._notify()
+        if cache_hit:
+            return False
 
         sys_prompt = _build_item_system_prompt(lang)
         user_prompt = json.dumps(context, ensure_ascii=False)
@@ -1130,7 +1220,7 @@ class AIAdvisor:
                     "error": "",
                 })
                 with self._lock:
-                    self._item_cache[fp] = result_state
+                    self._lru_put(self._item_cache, fp, result_state)
                     if self._item_state.get("fingerprint") == fp:
                         self._item_state = result_state
             except Exception as exc:
@@ -1187,27 +1277,31 @@ class AIAdvisor:
         lang = "en" if ui_lang == "en" else "zh"
         fp_source = cache_key if cache_key is not None else context
         fp = _fingerprint({"kind": "augment", "model": cfg["model"], "lang": lang, "ctx": fp_source, "legal": sorted(legal_set)})
+        cache_hit = False
         with self._lock:
             if not force and fp in self._augment_cache:
+                self._augment_cache.move_to_end(fp)
                 self._usage["cache_hits"] += 1
                 _, bucket = self._ensure_month_bucket()
                 bucket["cache_hits"] += 1
                 self._save_monthly_usage()
                 self._augment_state = dict(self._augment_cache[fp])
-                self._notify()
+                cache_hit = True
+            elif not force and self._augment_state.get("status") == "loading" and self._augment_state.get("fingerprint") == fp:
                 return False
-            if not force and self._augment_state.get("status") == "loading" and self._augment_state.get("fingerprint") == fp:
-                return False
-            self._augment_state = {
-                "status": "loading",
-                "fingerprint": fp,
-                "updated_at": time.time(),
-                "latency_ms": 0,
-                "model": cfg["model"],
-                "error": "",
-                "data": None,
-            }
+            else:
+                self._augment_state = {
+                    "status": "loading",
+                    "fingerprint": fp,
+                    "updated_at": time.time(),
+                    "latency_ms": 0,
+                    "model": cfg["model"],
+                    "error": "",
+                    "data": None,
+                }
         self._notify()
+        if cache_hit:
+            return False
 
         sys_prompt = _build_augment_system_prompt(lang)
         user_prompt = json.dumps(context, ensure_ascii=False)
@@ -1250,7 +1344,7 @@ class AIAdvisor:
                     "error": "",
                 })
                 with self._lock:
-                    self._augment_cache[fp] = result_state
+                    self._lru_put(self._augment_cache, fp, result_state)
                     if self._augment_state.get("fingerprint") == fp:
                         self._augment_state = result_state
             except Exception as exc:
@@ -1289,4 +1383,5 @@ class AIAdvisor:
         return True
 
     def shutdown(self) -> None:
-        self._executor.shutdown(wait=False)
+        self._maint_executor.shutdown(wait=False, cancel_futures=True)
+        self._executor.shutdown(wait=False, cancel_futures=True)

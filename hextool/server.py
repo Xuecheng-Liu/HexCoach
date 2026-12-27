@@ -4,23 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections import deque
 import json
 import logging
 import math
+import os
+import secrets
 import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import mss
-from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi import Body, Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .ai_advisor import AIAdvisor
+from .ai_advisor import AIAdvisor, validate_ai_base_url
 from .data_store import DataStore
 from .item_recommender import recommend_items
 from .item_tags import classify_item_tags, estimate_item_profile
@@ -33,7 +35,7 @@ from .vision_watcher import (
     get_league_game_rect,
     hit_test_card_slot,
 )
-from .voice_engine import VoiceManager
+from .voice_engine import VoiceManager, is_safe_augment_id
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ AI_AUG_MIN_COOLDOWN_SEC = 15.0
 AI_AUG_LOW_SAMPLE_THRESHOLD = 300
 LIVE_MISS_CLEAR_THRESHOLD = 3
 OLLAMA_IDLE_UNLOAD_SEC = 600.0
+MAX_UPLOAD_IMAGE_BYTES = 15 * 1024 * 1024
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
 
 _ITEM_TAG_ZH: dict[str, str] = {
     "grievous_wounds": "重伤",
@@ -941,7 +945,7 @@ class AppController:
                     # Selection screen is already open -> check which slots were rerolled!
                     if len(clean) == len(self.choice_augment_ids):
                         diff_slots = [
-                            idx for idx, (old_a, new_a) in enumerate(zip(self.choice_augment_ids, clean))
+                            idx for idx, (old_a, new_a) in enumerate(zip(self.choice_augment_ids, clean, strict=True))
                             if old_a != new_a
                         ]
                         if 1 <= len(diff_slots) < len(clean):
@@ -1339,10 +1343,12 @@ class AppController:
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
-            eff_locale = "en_US" if self.ui_lang == "en" else self.client_locale
+            cur_store = self.store
+            ui_lang = self.ui_lang
+            eff_locale = "en_US" if ui_lang == "en" else self.client_locale
             if self._cached_eval is None:
                 eval_data = evaluate_choices(
-                    store=self.store,
+                    store=cur_store,
                     my_hero_id=self.my_hero_id,
                     choice_augment_ids=self.choice_augment_ids,
                     ally_ids=self.ally_ids,
@@ -1353,16 +1359,16 @@ class AppController:
                     seen_augment_ids=self.round_seen_augments,
                     band=self.band,
                     client_locale=eff_locale,
-                    ui_lang=self.ui_lang,
+                    ui_lang=ui_lang,
                 )
                 bench_candidates = ([self.my_hero_id] if self.my_hero_id else []) + list(self.bench_hero_ids)
                 bench_ranked = (
-                    rank_bench_heroes(self.store, bench_candidates, self.ally_ids, band=self.band, ui_lang=self.ui_lang)
+                    rank_bench_heroes(cur_store, bench_candidates, self.ally_ids, band=self.band, ui_lang=ui_lang)
                     if self.bench_hero_ids
                     else []
                 )
                 item_advice = recommend_items(
-                    store=self.store,
+                    store=cur_store,
                     my_hero_id=self.my_hero_id,
                     ally_ids=self.ally_ids,
                     enemy_ids=self.enemy_ids,
@@ -1370,7 +1376,7 @@ class AppController:
                     live_match=self.live_match,
                     band=self.band,
                     client_locale=eff_locale,
-                    ui_lang=self.ui_lang,
+                    ui_lang=ui_lang,
                 )
                 self._cached_eval = {
                     "evaluation": eval_data,
@@ -1380,127 +1386,159 @@ class AppController:
 
             cached_eval = dict(self._cached_eval)
             ev_obj = dict(cached_eval["evaluation"])
-            vp = ev_obj.get("voice_parts") or {}
-            ev_obj["styled_voice_cue"] = self.voice_mgr.style_full_cue(
-                self.voice_id,
-                ev_obj.get("voice_cue") or "",
-                action_text=str(vp.get("action_text") or ""),
-                augment_name=str(vp.get("augment_name") or ""),
-            )
-            cached_eval["evaluation"] = ev_obj
-
-            ai_advice = self.ai_advisor.get_snapshot_payload()
-            ai_item_slot = ai_advice.get("item")
-            if isinstance(ai_item_slot, dict) and isinstance(ai_item_slot.get("data"), dict):
-                rec_id = str(ai_item_slot["data"].get("recommended_item_id") or "").strip()
-                if rec_id:
-                    ia_obj = cached_eval.get("item_advice") or {}
-                    meta = self.store.resolve_item(rec_id)
-                    disp_name = self.store.get_localized_item_name(rec_id, eff_locale)[0]
-                    price_total = int(meta.get("price_total") or 0)
-                    gold_hint = ""
-                    affordable_now = False
-                    matched_entry = None
-                    np_entry = ia_obj.get("next_primary")
-                    if isinstance(np_entry, dict) and str(np_entry.get("id") or "") == rec_id:
-                        matched_entry = np_entry
-                    else:
-                        for alt in ia_obj.get("situational") or []:
-                            if isinstance(alt, dict) and str(alt.get("id") or "") == rec_id:
-                                matched_entry = alt
-                                break
-                    if matched_entry and isinstance(matched_entry.get("gold"), dict):
-                        gold_hint = str(matched_entry["gold"].get("gold_hint") or "")
-                        affordable_now = bool(matched_entry["gold"].get("affordable_now"))
-                    elif ia_obj.get("mode") == "live" and ia_obj.get("current_gold") is not None and price_total > 0:
-                        curr_g = int(ia_obj["current_gold"])
-                        if curr_g >= price_total:
-                            affordable_now = True
-                            gold_hint = "Can buy now" if self.ui_lang == "en" else "可直买"
-                        else:
-                            diff = price_total - curr_g
-                            gold_hint = f"Need {diff}g" if self.ui_lang == "en" else f"差 {diff}g"
-                    item_copy = dict(ai_item_slot)
-                    data_copy = dict(ai_item_slot["data"])
-                    data_copy["recommended_item"] = {
-                        "id": rec_id,
-                        "display_name": disp_name,
-                        "icon": meta.get("icon", ""),
-                        "fallback_icon": meta.get("fallback_icon", ""),
-                        "price_total": price_total,
-                        "gold_hint": gold_hint,
-                        "affordable_now": affordable_now,
-                    }
-                    item_copy["data"] = data_copy
-                    ai_advice = dict(ai_advice)
-                    ai_advice["item"] = item_copy
-
-            return {
-                "version": self.version,
-                "announce_seq": self.announce_seq,
-                "round_state": {
-                    "selection_active": self.selection_active,
-                    "round_number": self.round_number,
-                    "slot_rerolled": list(self.slot_rerolled),
-                    "last_auto_picked_id": self.last_auto_picked_id,
-                    "last_auto_pick_method": self.last_auto_pick_method,
-                },
-                "settings": {
-                    "band": self.band,
-                    "client_locale": self.client_locale,
-                    "ui_lang": self.ui_lang,
-                    "rerolls_left": self.rerolls_left,
-                    "auto_sync_game": self.auto_sync_game,
-                    "auto_ocr": self.auto_ocr,
-                    "auto_record_pick": self.auto_record_pick,
-                    "scan_monitor_fallback": self.scan_monitor_fallback,
-                    "monitor_index": self.monitor_index,
-                    "voice_id": self.voice_id,
-                    "voice_speed": round(float(self.voice_speed), 2),
-                    "live_tts_fallback": self.live_tts_fallback,
-                },
-                "voice_status": {
-                    **self.voice_mgr.get_status(
-                        selected_voice_id=self.voice_id,
-                        live_tts_fallback=self.live_tts_fallback,
-                        store=self.store,
-                    ),
-                    "voice_speed": round(float(self.voice_speed), 2),
-                },
-                "dataset": {
-                    "patch": self.store.latest.get("patch", ""),
-                    "seq": self.store.latest.get("seq", 0),
-                    "matches": self.store.latest.get("matches", 0),
-                    "snapshot_at": self.store.latest.get("snapshot_at", ""),
-                    "ddragon_version": self.store.ddragon_version,
-                    "catalog_version": self.catalog_version,
-                    "syncing": self.syncing,
-                    "last_checked_at": self.store.last_checked_at,
-                    "last_updated_at": self.store.last_updated_at,
-                    "last_check_result": self.store.last_check_result,
-                    "last_summary": self.store.last_summary,
-                    "last_error": self.store.last_error,
-                    "auto_interval_hours": 1 if self.store.is_patch_gap_active(self.client_version) else 6,
-                    "patch_gap": self.store.get_patch_gap_info(self.client_version),
-                },
-                "game_status": dict(self.game_status),
-                "ocr_status": dict(self.ocr_status),
-                "ai_advice": ai_advice,
-                "state": {
-                    "my_hero_id": self.my_hero_id,
-                    "ally_ids": list(self.ally_ids),
-                    "enemy_ids": list(self.enemy_ids),
-                    "choice_augment_ids": list(self.choice_augment_ids),
-                    "picked_augment_ids": list(self.picked_augment_ids),
-                },
-                **cached_eval,
+            version = self.version
+            announce_seq = self.announce_seq
+            voice_id = self.voice_id
+            voice_speed = round(float(self.voice_speed), 2)
+            live_tts_fallback = self.live_tts_fallback
+            round_state = {
+                "selection_active": self.selection_active,
+                "round_number": self.round_number,
+                "slot_rerolled": list(self.slot_rerolled),
+                "last_auto_picked_id": self.last_auto_picked_id,
+                "last_auto_pick_method": self.last_auto_pick_method,
+            }
+            settings = {
+                "band": self.band,
+                "client_locale": self.client_locale,
+                "ui_lang": ui_lang,
+                "rerolls_left": self.rerolls_left,
+                "auto_sync_game": self.auto_sync_game,
+                "auto_ocr": self.auto_ocr,
+                "auto_record_pick": self.auto_record_pick,
+                "scan_monitor_fallback": self.scan_monitor_fallback,
+                "monitor_index": self.monitor_index,
+                "voice_id": voice_id,
+                "voice_speed": voice_speed,
+                "live_tts_fallback": live_tts_fallback,
+            }
+            dataset = {
+                "patch": cur_store.latest.get("patch", ""),
+                "seq": cur_store.latest.get("seq", 0),
+                "matches": cur_store.latest.get("matches", 0),
+                "snapshot_at": cur_store.latest.get("snapshot_at", ""),
+                "ddragon_version": cur_store.ddragon_version,
+                "catalog_version": self.catalog_version,
+                "syncing": self.syncing,
+                "last_checked_at": cur_store.last_checked_at,
+                "last_updated_at": cur_store.last_updated_at,
+                "last_check_result": cur_store.last_check_result,
+                "last_summary": cur_store.last_summary,
+                "last_error": cur_store.last_error,
+                "auto_interval_hours": 1 if cur_store.is_patch_gap_active(self.client_version) else 6,
+                "patch_gap": cur_store.get_patch_gap_info(self.client_version),
+            }
+            game_status = dict(self.game_status)
+            ocr_status = dict(self.ocr_status)
+            ctrl_state = {
+                "my_hero_id": self.my_hero_id,
+                "ally_ids": list(self.ally_ids),
+                "enemy_ids": list(self.enemy_ids),
+                "choice_augment_ids": list(self.choice_augment_ids),
+                "picked_augment_ids": list(self.picked_augment_ids),
             }
 
+        # Call external managers strictly outside ctrl._lock to guarantee lock hierarchy safety
+        vp = ev_obj.get("voice_parts") or {}
+        ev_obj["styled_voice_cue"] = self.voice_mgr.style_full_cue(
+            voice_id,
+            ev_obj.get("voice_cue") or "",
+            action_text=str(vp.get("action_text") or ""),
+            augment_name=str(vp.get("augment_name") or ""),
+        )
+        cached_eval["evaluation"] = ev_obj
 
-def create_app(store: DataStore | None = None, start_workers: bool = True) -> FastAPI:
+        voice_status = {
+            **self.voice_mgr.get_status(
+                selected_voice_id=voice_id,
+                live_tts_fallback=live_tts_fallback,
+                store=cur_store,
+            ),
+            "voice_speed": voice_speed,
+        }
+
+        ai_advice = self.ai_advisor.get_snapshot_payload()
+        ai_item_slot = ai_advice.get("item")
+        if isinstance(ai_item_slot, dict) and isinstance(ai_item_slot.get("data"), dict):
+            rec_id = str(ai_item_slot["data"].get("recommended_item_id") or "").strip()
+            if rec_id:
+                ia_obj = cached_eval.get("item_advice") or {}
+                meta = cur_store.resolve_item(rec_id)
+                disp_name = cur_store.get_localized_item_name(rec_id, eff_locale)[0]
+                price_total = int(meta.get("price_total") or 0)
+                gold_hint = ""
+                affordable_now = False
+                matched_entry = None
+                np_entry = ia_obj.get("next_primary")
+                if isinstance(np_entry, dict) and str(np_entry.get("id") or "") == rec_id:
+                    matched_entry = np_entry
+                else:
+                    for alt in ia_obj.get("situational") or []:
+                        if isinstance(alt, dict) and str(alt.get("id") or "") == rec_id:
+                            matched_entry = alt
+                            break
+                if matched_entry and isinstance(matched_entry.get("gold"), dict):
+                    gold_hint = str(matched_entry["gold"].get("gold_hint") or "")
+                    affordable_now = bool(matched_entry["gold"].get("affordable_now"))
+                elif ia_obj.get("mode") == "live" and ia_obj.get("current_gold") is not None and price_total > 0:
+                    curr_g = int(ia_obj["current_gold"])
+                    if curr_g >= price_total:
+                        affordable_now = True
+                        gold_hint = "Can buy now" if ui_lang == "en" else "可直买"
+                    else:
+                        diff = price_total - curr_g
+                        gold_hint = f"Need {diff}g" if ui_lang == "en" else f"差 {diff}g"
+                item_copy = dict(ai_item_slot)
+                data_copy = dict(ai_item_slot["data"])
+                data_copy["recommended_item"] = {
+                    "id": rec_id,
+                    "display_name": disp_name,
+                    "icon": meta.get("icon", ""),
+                    "fallback_icon": meta.get("fallback_icon", ""),
+                    "price_total": price_total,
+                    "gold_hint": gold_hint,
+                    "affordable_now": affordable_now,
+                }
+                item_copy["data"] = data_copy
+                ai_advice = dict(ai_advice)
+                ai_advice["item"] = item_copy
+
+        return {
+            "version": version,
+            "announce_seq": announce_seq,
+            "round_state": round_state,
+            "settings": settings,
+            "voice_status": voice_status,
+            "dataset": dataset,
+            "game_status": game_status,
+            "ocr_status": ocr_status,
+            "ai_advice": ai_advice,
+            "state": ctrl_state,
+            **cached_eval,
+        }
+
+
+def create_app(
+    store: DataStore | None = None,
+    start_workers: bool = True,
+    lan_token: str | None = None,
+) -> FastAPI:
     ds = store or DataStore()
     ds.load_or_sync()
     ctrl = AppController(ds, start_workers=start_workers)
+    effective_lan_token = (lan_token if lan_token is not None else os.getenv("HEXCOACH_LAN_TOKEN")) or None
+
+    def _require_local_or_lan_token(request: Request) -> None:
+        client = request.client
+        if client is None or client.host in _LOOPBACK_HOSTS:
+            return
+        provided = request.headers.get("X-HexCoach-Token", "")
+        if effective_lan_token and provided and secrets.compare_digest(provided, effective_lan_token):
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="Admin endpoint restricted to localhost (configure HEXCOACH_LAN_TOKEN for LAN access)",
+        )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -1585,7 +1623,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         with ctrl._lock:
             if since_version and ctrl.version == since_version:
                 return {"unchanged": True, "version": ctrl.version}
-            return ctrl.get_snapshot()
+        return ctrl.get_snapshot()
 
     @app.post("/api/state")
     def update_state(req: UpdateStateRequest) -> dict[str, Any]:
@@ -1689,7 +1727,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.post("/api/vision/scan-now")
+    @app.post("/api/vision/scan-now", dependencies=[Depends(_require_local_or_lan_token)])
     def scan_screen_now() -> dict[str, Any]:
         with ctrl._lock:
             mon_idx = ctrl.monitor_index
@@ -1707,12 +1745,14 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             ctrl.ingest_detected_cards(matched)
         with ctrl._lock:
             ctrl.bump()
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"scan": res, "snapshot": snap}
 
     @app.post("/api/vision/upload")
     async def analyze_uploaded_screenshot(file: UploadFile = File(...)) -> dict[str, Any]:
-        raw = await file.read()
+        raw = await file.read(MAX_UPLOAD_IMAGE_BYTES + 1)
+        if len(raw) > MAX_UPLOAD_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Image too large (max 15 MB)")
         res = await asyncio.to_thread(ctrl.detector.analyze_image_bytes, raw)
         matched = res.get("matched_ids") or []
         with ctrl._lock:
@@ -1723,7 +1763,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             ctrl.ingest_detected_cards(matched)
         with ctrl._lock:
             ctrl.bump()
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"scan": res, "snapshot": snap}
 
     @app.post("/api/vision/paste")
@@ -1731,10 +1771,14 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         b64 = req.image_base64.strip()
         if "," in b64 and b64.lower().startswith("data:"):
             b64 = b64.split(",", 1)[1]
+        if len(b64) > int(MAX_UPLOAD_IMAGE_BYTES * 1.4):
+            raise HTTPException(status_code=413, detail="Image too large (max 15 MB)")
         try:
             raw = base64.b64decode(b64)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid base64 image: {exc}") from exc
+        if len(raw) > MAX_UPLOAD_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="Image too large (max 15 MB)")
         res = await asyncio.to_thread(ctrl.detector.analyze_image_bytes, raw)
         matched = res.get("matched_ids") or []
         with ctrl._lock:
@@ -1745,17 +1789,20 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             ctrl.ingest_detected_cards(matched)
         with ctrl._lock:
             ctrl.bump()
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"scan": res, "snapshot": snap}
 
     @app.get("/api/voices")
     def list_voices() -> dict[str, Any]:
         with ctrl._lock:
-            return ctrl.voice_mgr.get_status(
-                selected_voice_id=ctrl.voice_id,
-                live_tts_fallback=ctrl.live_tts_fallback,
-                store=ctrl.store,
-            )
+            vid = ctrl.voice_id
+            live_fb = ctrl.live_tts_fallback
+            cur_store = ctrl.store
+        return ctrl.voice_mgr.get_status(
+            selected_voice_id=vid,
+            live_tts_fallback=live_fb,
+            store=cur_store,
+        )
 
     @app.get("/api/voice/audio")
     async def get_voice_audio(
@@ -1766,6 +1813,9 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         augment_name: str = "",
         allow_live: bool | None = None,
     ) -> Response:
+        clean_aug_id = augment_id.strip()
+        if clean_aug_id and not is_safe_augment_id(clean_aug_id):
+            raise HTTPException(status_code=400, detail="Invalid augment_id")
         with ctrl._lock:
             vid = ctrl.voice_mgr.get_valid_voice_id(voice_id or ctrl.voice_id)
             use_live = ctrl.live_tts_fallback if allow_live is None else bool(allow_live)
@@ -1776,7 +1826,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             vid,
             text,
             action_text,
-            augment_id,
+            clean_aug_id,
             augment_name,
             use_live,
         )
@@ -1784,7 +1834,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             return Response(status_code=204)
         return Response(content=wav_bytes, media_type="audio/wav")
 
-    @app.post("/api/voice/build-pack")
+    @app.post("/api/voice/build-pack", dependencies=[Depends(_require_local_or_lan_token)])
     def build_voice_pack(req: BuildVoicePackRequest) -> dict[str, Any]:
         with ctrl._lock:
             cur_store = ctrl.store
@@ -1802,15 +1852,15 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         with ctrl._lock:
             ctrl.bump()
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"job": job, "snapshot": snap}
 
-    @app.post("/api/voice/stop-build")
+    @app.post("/api/voice/stop-build", dependencies=[Depends(_require_local_or_lan_token)])
     def stop_voice_pack_build() -> dict[str, Any]:
         job = ctrl.voice_mgr.stop_pack_build()
         with ctrl._lock:
             ctrl.bump()
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"job": job, "snapshot": snap}
 
     @app.post("/api/data/sync")
@@ -1818,33 +1868,45 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         force = bool(req.force) if req is not None else False
         info = await asyncio.to_thread(ctrl.perform_data_sync, force, True)
         app.state.store = ctrl.store
-        with ctrl._lock:
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"sync": info, "snapshot": snap}
 
     @app.get("/api/ai/config")
     def get_ai_config() -> dict[str, Any]:
         return ctrl.ai_advisor.get_public_config()
 
-    @app.get("/api/ai/ollama/models")
+    @app.get("/api/ai/ollama/models", dependencies=[Depends(_require_local_or_lan_token)])
     async def list_ollama_models(base_url: str = "") -> dict[str, Any]:
-        models = await asyncio.to_thread(ctrl.ai_advisor.list_ollama_models, base_url)
+        try:
+            models = await asyncio.to_thread(ctrl.ai_advisor.list_ollama_models, base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"models": models}
 
-    @app.post("/api/ai/config")
+    @app.post("/api/ai/config", dependencies=[Depends(_require_local_or_lan_token)])
     def update_ai_config(req: AIConfigUpdateRequest) -> dict[str, Any]:
         try:
             cfg = ctrl.ai_advisor.update_config(req.model_dump(exclude_none=True))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        with ctrl._lock:
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"config": cfg, "snapshot": snap}
 
-    @app.post("/api/ai/test")
+    @app.post("/api/ai/test", dependencies=[Depends(_require_local_or_lan_token)])
     async def test_ai_connection(req: AITestRequest | None = Body(default=None)) -> dict[str, Any]:
         ov = req.model_dump(exclude_none=True) if req is not None else None
-        return await asyncio.to_thread(ctrl.ai_advisor.test_connection, ov, ctrl.ui_lang)
+        if ov and ov.get("base_url"):
+            try:
+                validate_ai_base_url(
+                    str(ov["base_url"]),
+                    str(ov.get("provider") or ctrl.ai_advisor.get_public_config().get("provider") or "gemini"),
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        try:
+            return await asyncio.to_thread(ctrl.ai_advisor.test_connection, ov, ctrl.ui_lang)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/ai/analyze")
     def analyze_with_ai(req: AIAnalyzeRequest | None = Body(default=None)) -> dict[str, Any]:
@@ -1857,8 +1919,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             submitted["items"] = ctrl.trigger_ai_item_review(force=force)
         if scope in ("augments", "both"):
             submitted["augments"] = ctrl.trigger_ai_augment_review(force=force)
-        with ctrl._lock:
-            snap = ctrl.get_snapshot()
+        snap = ctrl.get_snapshot()
         return {"submitted": submitted, "snapshot": snap}
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

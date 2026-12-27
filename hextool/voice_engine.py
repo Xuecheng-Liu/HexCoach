@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -42,11 +43,28 @@ DEFAULT_TTS_DIR = ROOT_DIR / "tts_engine"
 CUSTOM_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aac"}
 TARGET_SR = 22050  # Native IndexTTS-2.5 BigVGAN output rate (zero resampling artifacts!)
 LIVE_WORKER_URL = "http://127.0.0.1:8766"
+_SAFE_AUGMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+_REGISTRY_CACHE_TTL_SEC = 2.0
+_COVERAGE_CACHE_TTL_IDLE_SEC = 5.0
+_COVERAGE_CACHE_TTL_BUILDING_SEC = 1.0
+
+
+def is_safe_augment_id(augment_id: str) -> bool:
+    """Allow only simple alphanumeric/underscore/hyphen augment IDs (blocks path traversal)."""
+    return bool(_SAFE_AUGMENT_ID_RE.fullmatch(augment_id or ""))
+
+
+def _is_within(path: Path, base: Path) -> bool:
+    try:
+        path.resolve().relative_to(base.resolve())
+        return True
+    except ValueError:
+        return False
 
 
 def text_hash(text: str) -> str:
     norm = re.sub(r"\s+", " ", (text or "").strip())
-    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(norm.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
 
 def _safe_slug(name: str) -> str:
@@ -186,8 +204,13 @@ class VoiceManager:
 
         self._lock = threading.RLock()
         self._build_proc: subprocess.Popen[str] | None = None
-        self._live_proc: subprocess.Popen[str] | None = None
+        self._live_proc: subprocess.Popen[bytes] | None = None
         self._live_lock = threading.Lock()
+        self._live_token = secrets.token_urlsafe(24)
+        self._voices_cache: dict[str, dict[str, Any]] | None = None
+        self._voices_cache_sig: tuple[Any, ...] | None = None
+        self._voices_cache_checked_at: float = 0.0
+        self._coverage_cache: dict[tuple[str, int], tuple[float, dict[str, int]]] = {}
         self._build_meta: dict[str, Any] = {
             "running": False,
             "voice_id": "",
@@ -215,7 +238,47 @@ class VoiceManager:
         """Return True when isolated GPT-SoVITS v2Pro Python venv & pack builder script exist."""
         return self.gsv_python.is_file() and self.build_gsv_script.is_file()
 
+    def invalidate_cache(self) -> None:
+        """Clear cached voice registry and clip coverage counters."""
+        with self._lock:
+            self._voices_cache = None
+            self._voices_cache_sig = None
+            self._voices_cache_checked_at = 0.0
+            self._coverage_cache.clear()
+
+    def _compute_voices_sig(self) -> tuple[Any, ...]:
+        reg_path = self.voices_dir / "registry.json"
+        try:
+            reg_mtime = reg_path.stat().st_mtime_ns
+        except OSError:
+            reg_mtime = -1
+        custom_dir = self.voices_dir / "custom"
+        custom_entries: list[tuple[str, int]] = []
+        if custom_dir.is_dir():
+            try:
+                for f in sorted(custom_dir.iterdir()):
+                    if f.is_file() and f.suffix.lower() in CUSTOM_AUDIO_EXTS:
+                        try:
+                            custom_entries.append((f.name, f.stat().st_mtime_ns))
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+        return (reg_mtime, tuple(custom_entries))
+
     def _load_registered_voices(self) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        with self._lock:
+            if (
+                self._voices_cache is not None
+                and (now - self._voices_cache_checked_at) < _REGISTRY_CACHE_TTL_SEC
+            ):
+                return self._voices_cache
+            sig = self._compute_voices_sig()
+            if self._voices_cache is not None and self._voices_cache_sig == sig:
+                self._voices_cache_checked_at = now
+                return self._voices_cache
+
         voices: dict[str, dict[str, Any]] = {}
         reg_path = self.voices_dir / "registry.json"
         if reg_path.is_file():
@@ -295,6 +358,10 @@ class VoiceManager:
                     "is_custom": True,
                     "source_note": f"voices/custom/{f.name}",
                 }
+        with self._lock:
+            self._voices_cache = voices
+            self._voices_cache_sig = sig
+            self._voices_cache_checked_at = now
         return voices
 
     def _voice_pack_dir(self, voice_id: str) -> Path:
@@ -309,17 +376,26 @@ class VoiceManager:
         return False
 
     def _count_coverage(self, voice_id: str, store: DataStore | None = None) -> dict[str, int]:
+        active_ids = (
+            [aid for aid, a in store.augments.items() if a.get("in_current_stats")]
+            if store is not None
+            else []
+        )
+        cache_key = (voice_id, len(active_ids))
+        now = time.monotonic()
+        with self._lock:
+            building = self._build_proc is not None and self._build_proc.poll() is None
+            ttl = _COVERAGE_CACHE_TTL_BUILDING_SEC if building else _COVERAGE_CACHE_TTL_IDLE_SEC
+            cached = self._coverage_cache.get(cache_key)
+            if cached is not None and (now - cached[0]) < ttl:
+                return dict(cached[1])
+
         pdir = self._voice_pack_dir(voice_id)
         act_dir = pdir / "actions"
         aug_dir = pdir / "augments"
         actions_ready = sum(
             1 for p in self._core_actions
             if (act_dir / f"{text_hash(p)}.wav").is_file()
-        )
-        active_ids = (
-            [aid for aid, a in store.augments.items() if a.get("in_current_stats")]
-            if store is not None
-            else []
         )
         augments_total = len(active_ids) if active_ids else (
             sum(1 for f in aug_dir.glob("*.wav") if f.is_file()) if aug_dir.is_dir() else 0
@@ -330,12 +406,15 @@ class VoiceManager:
             augments_ready = sum(1 for f in aug_dir.glob("*.wav") if f.is_file())
         else:
             augments_ready = 0
-        return {
+        result = {
             "actions_ready": actions_ready,
             "actions_total": len(self._core_actions),
             "augments_ready": augments_ready,
             "augments_total": augments_total,
         }
+        with self._lock:
+            self._coverage_cache[cache_key] = (now, result)
+        return dict(result)
 
     def list_voices(self, store: DataStore | None = None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = [
@@ -397,6 +476,7 @@ class VoiceManager:
                     meta["stage"] = "done" if proc.returncode == 0 else "error"
                 self._build_proc = None
                 self._build_meta.update(meta)
+                self._coverage_cache.clear()
             meta.pop("progress_path", None)
             return meta
 
@@ -526,15 +606,28 @@ class VoiceManager:
                 return False
             env = dict(os.environ)
             env.pop("VIRTUAL_ENV", None)
-            self._live_proc = subprocess.Popen(
-                [str(self.uv_exe), "run", "python", str(self.live_script)],
+            env["HEXCOACH_TTS_TOKEN"] = self._live_token
+            live_proc = subprocess.Popen(
+                [
+                    str(self.uv_exe),
+                    "run",
+                    "python",
+                    str(self.live_script),
+                    "--allowed-out-dir",
+                    str(self.packs_dir.resolve()),
+                    "--allowed-ref-dir",
+                    str(self.voices_dir.resolve()),
+                    "--allowed-ref-dir",
+                    str((self.packs_dir / "_custom_refs").resolve()),
+                ],
                 cwd=str(self.indextts_dir),
                 env=env,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            self._live_proc = live_proc
             for _ in range(90):
-                if self._live_proc.poll() is not None:
+                if live_proc.poll() is not None:
                     return False
                 try:
                     if requests.get(f"{LIVE_WORKER_URL}/health", timeout=0.6).ok:
@@ -551,6 +644,7 @@ class VoiceManager:
         try:
             r = requests.post(
                 f"{LIVE_WORKER_URL}/synthesize",
+                headers={"X-HexCoach-Token": self._live_token},
                 json={
                     "ref_audio": voice_info["ref_audio"],
                     "text": text,
@@ -560,7 +654,10 @@ class VoiceManager:
                 },
                 timeout=45.0,
             )
-            return bool(r.ok and out_path.is_file() and out_path.stat().st_size > 1024)
+            ok = bool(r.ok and out_path.is_file() and out_path.stat().st_size > 1024)
+            if ok:
+                self.invalidate_cache()
+            return ok
         except Exception as exc:
             log.warning("Live TTS synthesis failed for %r: %s", text, exc)
             return False
@@ -586,10 +683,16 @@ class VoiceManager:
         clean_aug_id = (augment_id or "").strip()
         clean_aug_name = (augment_name or "").strip()
 
+        if clean_aug_id and not is_safe_augment_id(clean_aug_id):
+            log.warning("Rejected unsafe augment_id in resolve_audio: %r", clean_aug_id)
+            return None
+
+        pdir_resolved = pdir.resolve()
+
         # 1. Exact full-phrase cache hit
         if clean_text:
             phrase_wav = pdir / "phrases" / f"{text_hash(clean_text)}.wav"
-            if phrase_wav.is_file() and phrase_wav.stat().st_size > 1024:
+            if _is_within(phrase_wav, pdir_resolved) and phrase_wav.is_file() and phrase_wav.stat().st_size > 1024:
                 return phrase_wav.read_bytes()
 
         # 2. Modular zero-GPU stitch: action.wav (+ augment.wav)
@@ -597,16 +700,21 @@ class VoiceManager:
             act_wav = pdir / "actions" / f"{text_hash(clean_action)}.wav"
             if clean_aug_id:
                 aug_wav = pdir / "augments" / f"{clean_aug_id}.wav"
-                if act_wav.is_file() and aug_wav.is_file():
+                if (
+                    _is_within(act_wav, pdir_resolved)
+                    and _is_within(aug_wav, pdir_resolved)
+                    and act_wav.is_file()
+                    and aug_wav.is_file()
+                ):
                     return stitch_wavs([act_wav, aug_wav], pause_ms=170)
             else:
-                if act_wav.is_file() and act_wav.stat().st_size > 1024:
+                if _is_within(act_wav, pdir_resolved) and act_wav.is_file() and act_wav.stat().st_size > 1024:
                     return stitch_wavs([act_wav], pause_ms=0)
 
         # 3. Also check if `text` itself matches a pre-generated action phrase
         if clean_text and not clean_aug_id:
             act_wav = pdir / "actions" / f"{text_hash(clean_text)}.wav"
-            if act_wav.is_file() and act_wav.stat().st_size > 1024:
+            if _is_within(act_wav, pdir_resolved) and act_wav.is_file() and act_wav.stat().st_size > 1024:
                 return act_wav.read_bytes()
 
         # 4. Optional on-demand RTX 4070 synthesis (IndexTTS-2.5 voices only; GPT-SoVITS uses full offline pack)
@@ -616,18 +724,19 @@ class VoiceManager:
         if clean_action and clean_aug_id and clean_aug_name:
             act_wav = pdir / "actions" / f"{text_hash(clean_action)}.wav"
             aug_wav = pdir / "augments" / f"{clean_aug_id}.wav"
-            styled_act = self.style_action_text(vinfo, clean_action, is_prefix=True)
-            styled_aug = self.style_augment_text(vinfo, clean_aug_name)
-            ok_act = act_wav.is_file() or self._synthesize_live(vinfo, styled_act, act_wav)
-            ok_aug = aug_wav.is_file() or self._synthesize_live(vinfo, styled_aug, aug_wav)
-            if ok_act and ok_aug:
-                return stitch_wavs([act_wav, aug_wav], pause_ms=170)
+            if _is_within(act_wav, pdir_resolved) and _is_within(aug_wav, pdir_resolved):
+                styled_act = self.style_action_text(vinfo, clean_action, is_prefix=True)
+                styled_aug = self.style_augment_text(vinfo, clean_aug_name)
+                ok_act = act_wav.is_file() or self._synthesize_live(vinfo, styled_act, act_wav)
+                ok_aug = aug_wav.is_file() or self._synthesize_live(vinfo, styled_aug, aug_wav)
+                if ok_act and ok_aug:
+                    return stitch_wavs([act_wav, aug_wav], pause_ms=170)
 
         target_text = clean_text or (f"{clean_action}，{clean_aug_name}".strip("，") if clean_action else "")
         if target_text:
             styled_target = self.style_full_cue(voice_id, target_text, action_text=clean_action, augment_name=clean_aug_name)
             phrase_wav = pdir / "phrases" / f"{text_hash(target_text)}.wav"
-            if self._synthesize_live(vinfo, styled_target, phrase_wav):
+            if _is_within(phrase_wav, pdir_resolved) and self._synthesize_live(vinfo, styled_target, phrase_wav):
                 return phrase_wav.read_bytes()
         return None
 
@@ -752,7 +861,6 @@ class VoiceManager:
             env = dict(os.environ)
             env.pop("VIRTUAL_ENV", None)
             log_path = pdir / "build.log"
-            log_fh = open(log_path, "w", encoding="utf-8")
             if engine == "gpt_sovits":
                 cmd = [
                     str(self.gsv_python),
@@ -795,14 +903,16 @@ class VoiceManager:
                     voice_id,
                 ]
                 proc_cwd = str(self.indextts_dir)
-            self._build_proc = subprocess.Popen(
-                cmd,
-                cwd=proc_cwd,
-                env=env,
-                stdout=log_fh,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
+            with open(log_path, "w", encoding="utf-8") as log_fh:
+                self._build_proc = subprocess.Popen(
+                    cmd,
+                    cwd=proc_cwd,
+                    env=env,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+            self._coverage_cache.clear()
             self._build_meta = {
                 "running": True,
                 "voice_id": voice_id,
@@ -829,6 +939,7 @@ class VoiceManager:
                     except Exception:
                         pass
             self._build_proc = None
+            self._coverage_cache.clear()
             self._build_meta["running"] = False
             self._build_meta["stage"] = "stopped"
             self._build_meta["current_text"] = "已停止生成（已完成片段已自动保留，下次可断点续传）"

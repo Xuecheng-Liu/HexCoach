@@ -25,6 +25,11 @@ def main() -> None:
         action="store_true",
         help="Check/update cached dataset from upstream and exit immediately",
     )
+    parser.add_argument(
+        "--lan-token",
+        default=None,
+        help="Optional shared token allowing LAN devices to access admin endpoints (or HEXCOACH_LAN_TOKEN)",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -47,10 +52,18 @@ def main() -> None:
         store.load_or_sync()
 
     url = f"http://{args.host}:{args.port}"
+    if args.host not in {"127.0.0.1", "localhost", "::1"}:
+        if args.lan_token:
+            print("[HexCoach] LAN mode: admin endpoints require X-HexCoach-Token matching --lan-token.")
+        else:
+            print(
+                "[HexCoach] LAN mode: admin endpoints are restricted to localhost "
+                "(set --lan-token or HEXCOACH_LAN_TOKEN to allow remote admin access)."
+            )
     print(f"[HexCoach] Ready! Second-Monitor Tactical Dashboard: {url}")
     print("[HexCoach] Tip: Drag the opened browser window onto Monitor #2.")
 
-    app = create_app(store=store, start_workers=True)
+    app = create_app(store=store, start_workers=True, lan_token=args.lan_token)
 
     if not args.no_browser:
         def _open() -> None:
