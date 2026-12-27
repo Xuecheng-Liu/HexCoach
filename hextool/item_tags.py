@@ -190,10 +190,11 @@ def estimate_item_profile(item: dict[str, Any]) -> dict[str, float]:
     return {"ad": ad, "ap": ap, "armor": armor, "mr": mr, "hp": hp}
 
 
-def infer_build_style_label(item_ids: list[str], store: Any) -> str:
-    """Return a concise Chinese archetype label describing a set of completed items."""
+def infer_build_style_label(item_ids: list[str], store: Any, ui_lang: str = "zh") -> str:
+    """Return a concise archetype label describing a set of completed items."""
+    is_en = ui_lang == "en"
     if not item_ids:
-        return "主流推荐"
+        return "Meta Core" if is_en else "主流推荐"
 
     counts = {
         "crit": 0,
@@ -226,15 +227,30 @@ def infer_build_style_label(item_ids: list[str], store: Any) -> str:
         if "ad_offense" in tags and "Health" in (item.get("types") or []):
             counts["bruiser"] += 2
 
-    labels = {
-        "enchanter": "辅助增益",
-        "crit": "暴击输出",
-        "lethality": "穿甲爆发",
-        "on_hit": "特效攻速",
-        "ap_burn": "AP 持续/灼烧",
-        "ap_burst": "AP 爆发",
-        "tank": "前排坦克",
-        "bruiser": "重装/战士",
-    }
+    labels = (
+        {
+            "enchanter": "Enchanter",
+            "crit": "Crit",
+            "lethality": "Lethality",
+            "on_hit": "On-Hit",
+            "ap_burn": "AP Burn",
+            "ap_burst": "AP Burst",
+            "tank": "Tank",
+            "bruiser": "Bruiser",
+        }
+        if is_en
+        else {
+            "enchanter": "辅助增益",
+            "crit": "暴击输出",
+            "lethality": "穿甲爆发",
+            "on_hit": "特效攻速",
+            "ap_burn": "AP 持续/灼烧",
+            "ap_burst": "AP 爆发",
+            "tank": "前排坦克",
+            "bruiser": "重装/战士",
+        }
+    )
     best_key, best_val = max(counts.items(), key=lambda kv: kv[1])
-    return labels[best_key] if best_val > 0 else "常规核心"
+    if best_val > 0:
+        return labels[best_key]
+    return "Core Build" if is_en else "常规核心"

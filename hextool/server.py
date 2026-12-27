@@ -54,6 +54,7 @@ class UpdateStateRequest(BaseModel):
     slot_rerolled: list[bool] | None = None
     band: str | None = None
     client_locale: str | None = None
+    ui_lang: str | None = None
     auto_sync_game: bool | None = None
     auto_ocr: bool | None = None
     auto_record_pick: bool | None = None
@@ -182,6 +183,9 @@ class AppController:
         self.voice_id: str = self._load_initial_voice_id()
         self.voice_speed: float = max(0.75, min(1.35, float(self._load_pref("voice_speed", 1.0))))
         self.live_tts_fallback: bool = self._load_pref("live_tts_fallback", False)
+        saved_lang = self._load_pref("ui_lang", None)
+        self._ui_lang_explicit: bool = saved_lang in ("zh", "en")
+        self.ui_lang: str = str(saved_lang) if saved_lang in ("zh", "en") else "zh"
 
         self.game_status: dict[str, Any] = {
             "connected": False,
@@ -223,6 +227,8 @@ class AppController:
             data["voice_id"] = self.voice_id
             data["voice_speed"] = round(float(self.voice_speed), 2)
             data["live_tts_fallback"] = bool(self.live_tts_fallback)
+            if self._ui_lang_explicit:
+                data["ui_lang"] = self.ui_lang
             tmp = self.user_prefs_path.with_name(f".{self.user_prefs_path.name}.part")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(self.user_prefs_path)
@@ -291,12 +297,14 @@ class AppController:
         def _fmt_player_items(p: dict[str, Any] | None) -> list[str]:
             if not p:
                 return []
+            eff_loc = "en_US" if self.ui_lang == "en" else self.client_locale
             out = []
             for it in p.get("items") or []:
-                ref = self.store.get_localized_item_name(it.get("id") or "", self.client_locale)[0]
+                ref = self.store.get_localized_item_name(it.get("id") or "", eff_loc)[0]
                 out.append(ref)
             return out
 
+        is_en = self.ui_lang == "en"
         live_allies_summary = []
         live_enemies_summary = []
         if live and live.get("in_game"):
@@ -304,7 +312,7 @@ class AppController:
                 h = self.store.heroes.get(str(p.get("hero_id"))) or {}
                 sc = p.get("scores") or {}
                 live_allies_summary.append({
-                    "hero": h.get("name_cn") or p.get("hero_id"),
+                    "hero": (h.get("name_en") if is_en else h.get("name_cn")) or p.get("hero_id"),
                     "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
                     "items": _fmt_player_items(p),
                 })
@@ -312,7 +320,7 @@ class AppController:
                 h = self.store.heroes.get(str(p.get("hero_id"))) or {}
                 sc = p.get("scores") or {}
                 live_enemies_summary.append({
-                    "hero": h.get("name_cn") or p.get("hero_id"),
+                    "hero": (h.get("name_en") if is_en else h.get("name_cn")) or p.get("hero_id"),
                     "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
                     "lv": p.get("level", 0),
                     "items": _fmt_player_items(p),
@@ -320,20 +328,20 @@ class AppController:
 
         ctx = {
             "mode": ia.get("mode", "offline_sim"),
-            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
+            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})" if not is_en else hero.get("name_en", ""),
             "my_damage_type": hero.get("damage_type", ""),
             "locked_style": ia.get("locked_style", ""),
             "current_gold": ia.get("current_gold"),
             "my_inventory": [x.get("display_name") for x in (ia.get("inventory") or [])],
             "picked_augments": [
                 {
-                    "name": a.get("name_my") or a.get("name_cn") or a.get("name_en"),
-                    "desc": (a.get("desc_cn") or a.get("desc_en") or "")[:120],
+                    "name": (a.get("name_en") if is_en else (a.get("name_my") or a.get("name_cn") or a.get("name_en"))),
+                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:120],
                 }
                 for a in picked
             ],
-            "allies": live_allies_summary if live_allies_summary else [a.get("name_cn") for a in allies],
-            "enemies": live_enemies_summary if live_enemies_summary else [e.get("name_cn") for e in enemies],
+            "allies": live_allies_summary if live_allies_summary else [(a.get("name_en") if is_en else a.get("name_cn")) for a in allies],
+            "enemies": live_enemies_summary if live_enemies_summary else [(e.get("name_en") if is_en else e.get("name_cn")) for e in enemies],
             "threat_profile": ia.get("threat_profile") or {},
             "diagnostics": [d.get("title") for d in (ia.get("diagnostics") or [])],
             "stat_top_pick": (ia.get("next_primary") or {}).get("id"),
@@ -351,29 +359,30 @@ class AppController:
             picked = (ev.get("comp") or {}).get("picked_augments") or []
             cards = ev.get("cards") or []
             diags = (ev.get("comp") or {}).get("diagnostics") or []
+            is_en = self.ui_lang == "en"
 
         ctx = {
-            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
+            "my_hero": hero.get("name_en", "") if is_en else f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
             "damage_type": hero.get("damage_type", ""),
             "tags": hero.get("tags", []),
             "comp_diagnostics": [d.get("title") for d in diags],
             "picked_augments": [
                 {
                     "id": a.get("id"),
-                    "name": a.get("name_my") or a.get("name_cn") or a.get("name_en"),
-                    "desc": (a.get("desc_cn") or a.get("desc_en") or "")[:140],
+                    "name": (a.get("name_en") if is_en else (a.get("name_my") or a.get("name_cn") or a.get("name_en"))),
+                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:140],
                 }
                 for a in picked
             ],
             "candidates": [
                 {
                     "augment_id": c.get("id"),
-                    "name": c.get("display_name") or c.get("name_cn"),
+                    "name": c.get("display_name") or (c.get("name_en") if is_en else c.get("name_cn")),
                     "rarity": c.get("rarity"),
                     "win_rate": c.get("final_score"),
                     "games": c.get("games"),
                     "unseen": bool(c.get("unseen")),
-                    "desc": (c.get("desc_cn") or c.get("desc_en") or "")[:160],
+                    "desc": ((c.get("desc_en") or c.get("desc_cn") or "") if is_en else (c.get("desc_cn") or c.get("desc_en") or ""))[:160],
                 }
                 for c in cards
             ],
@@ -385,13 +394,13 @@ class AppController:
         if not self.ai_advisor.is_ready():
             return False
         ctx, legal_ids = self.build_ai_item_payload()
-        return self.ai_advisor.request_item_advice(ctx, legal_ids, force=force)
+        return self.ai_advisor.request_item_advice(ctx, legal_ids, force=force, ui_lang=self.ui_lang)
 
     def trigger_ai_augment_review(self, force: bool = False) -> bool:
         if not self.ai_advisor.is_ready():
             return False
         ctx, legal_ids = self.build_ai_augment_payload()
-        return self.ai_advisor.request_augment_advice(ctx, legal_ids, force=force)
+        return self.ai_advisor.request_augment_advice(ctx, legal_ids, force=force, ui_lang=self.ui_lang)
 
     def is_busy_in_game(self) -> bool:
         """Return True while an active match or augment selection is running (defer background sync)."""
@@ -672,6 +681,8 @@ class AppController:
                     loc_changed = False
                     if det_loc and det_loc != self.client_locale:
                         self.client_locale = det_loc
+                        if not self._ui_lang_explicit and det_loc == "en_US" and self.ui_lang != "en":
+                            self.ui_lang = "en"
                         loc_changed = True
                     if det_reg:
                         self.client_region = det_reg
@@ -903,6 +914,7 @@ class AppController:
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
             if self._cached_eval is None:
+                eff_locale = "en_US" if self.ui_lang == "en" else self.client_locale
                 eval_data = evaluate_choices(
                     store=self.store,
                     my_hero_id=self.my_hero_id,
@@ -914,11 +926,12 @@ class AppController:
                     slot_rerolled=self.slot_rerolled,
                     seen_augment_ids=self.round_seen_augments,
                     band=self.band,
-                    client_locale=self.client_locale,
+                    client_locale=eff_locale,
+                    ui_lang=self.ui_lang,
                 )
                 bench_candidates = ([self.my_hero_id] if self.my_hero_id else []) + list(self.bench_hero_ids)
                 bench_ranked = (
-                    rank_bench_heroes(self.store, bench_candidates, self.ally_ids, band=self.band)
+                    rank_bench_heroes(self.store, bench_candidates, self.ally_ids, band=self.band, ui_lang=self.ui_lang)
                     if self.bench_hero_ids
                     else []
                 )
@@ -930,7 +943,8 @@ class AppController:
                     picked_augment_ids=self.picked_augment_ids,
                     live_match=self.live_match,
                     band=self.band,
-                    client_locale=self.client_locale,
+                    client_locale=eff_locale,
+                    ui_lang=self.ui_lang,
                 )
                 self._cached_eval = {
                     "evaluation": eval_data,
@@ -962,6 +976,7 @@ class AppController:
                 "settings": {
                     "band": self.band,
                     "client_locale": self.client_locale,
+                    "ui_lang": self.ui_lang,
                     "rerolls_left": self.rerolls_left,
                     "auto_sync_game": self.auto_sync_game,
                     "auto_ocr": self.auto_ocr,
@@ -1068,6 +1083,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
                     "icon": a["icon"],
                     "fallback_icon": a["fallback_icon"],
                     "tag_labels": a["tag_labels"],
+                    "tag_labels_en": a.get("tag_labels_en") or a["tag_labels"],
                     "in_current_stats": a["in_current_stats"],
                 }
                 for a in cur_store.augments.values()
@@ -1149,6 +1165,10 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
                 ctrl.band = req.band
             if req.client_locale is not None and req.client_locale in ("zh_MY", "zh_TW", "zh_CN", "en_US"):
                 ctrl.client_locale = req.client_locale
+            if req.ui_lang is not None and req.ui_lang in ("zh", "en"):
+                ctrl.ui_lang = req.ui_lang
+                ctrl._ui_lang_explicit = True
+                ctrl._save_user_prefs()
             if req.auto_sync_game is not None:
                 ctrl.auto_sync_game = bool(req.auto_sync_game)
             if req.auto_ocr is not None:
@@ -1347,7 +1367,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
     @app.post("/api/ai/test")
     async def test_ai_connection(req: AITestRequest | None = Body(default=None)) -> dict[str, Any]:
         ov = req.model_dump(exclude_none=True) if req is not None else None
-        return await asyncio.to_thread(ctrl.ai_advisor.test_connection, ov)
+        return await asyncio.to_thread(ctrl.ai_advisor.test_connection, ov, ctrl.ui_lang)
 
     @app.post("/api/ai/analyze")
     def analyze_with_ai(req: AIAnalyzeRequest | None = Body(default=None)) -> dict[str, Any]:

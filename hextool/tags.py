@@ -306,6 +306,23 @@ AUGMENT_TAG_LABELS_CN: dict[str, str] = {
     "cc_synergy": "控制联动",
 }
 
+AUGMENT_TAG_LABELS_EN: dict[str, str] = {
+    "anti_tank": "Anti-Tank / %DMG",
+    "anti_heal_shield": "Anti-Heal / Shield",
+    "tenacity_cleanse": "Tenacity / Cleanse",
+    "survive_anti_burst": "Survival / Tank",
+    "mobility_engage": "Mobility / Engage",
+    "poke_range": "Range / Poke",
+    "on_hit_as": "AS / On-Hit",
+    "burst_execute": "Burst / Execute",
+    "gamble": "Random / Gamble",
+    "ability_haste_cast": "Ability Haste",
+    "ultimate_focus": "Ult Synergy",
+    "seals_ultimate": "Seals Ultimate",
+    "heal_shield_power": "Heal / Shield",
+    "cc_synergy": "CC Synergy",
+}
+
 
 def classify_augment(aid: str, name_cn: str, name_en: str, desc_cn: str, desc_en: str = "") -> list[str]:
     """Extract tactical tags for an augment from its bilingual name and tooltip."""

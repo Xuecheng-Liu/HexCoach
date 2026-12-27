@@ -1,4 +1,4 @@
-/* HexCoach Second-Monitor Zero-Touch Automated Frontend */
+/* HexCoach Second-Monitor Zero-Touch Automated Frontend (ZH / EN Bilingual) */
 
 const state = {
   catalog: { heroes: [], augments: [], monitors: [] },
@@ -7,6 +7,7 @@ const state = {
   augById: {},
   snapshot: null,
   version: 0,
+  uiLang: "zh",
   lastAnnouncedSeq: -1,
   voiceEnabled: true,
   voiceId: "browser",
@@ -23,13 +24,370 @@ const state = {
   clearKeyOnSave: false,
 };
 
-const RARITY_LABELS = {
-  silver: "白银 Silver",
-  gold: "黄金 Gold",
-  prismatic: "棱彩 Prismatic",
+const I18N = {
+  zh: {
+    page_title: "HexCoach · 美服海克斯大乱斗全自动副屏战术台",
+    brand_sub: "NA ARAM: MAYHEM 全自动副屏战术台",
+    meta_loading: "正在加载统计数据...",
+    game_pill_title: "通过本地只读接口 127.0.0.1:2999 与 LCU 全自动同步双方10人阵容",
+    game_detecting: "检测客户端中...",
+    ocr_pill_title: "0.45s 低负载自动监控游戏窗口海克斯三选一与单卡重随",
+    ocr_idle: "OCR 待命",
+    btn_test_voice: "🔊 试听/激活语音",
+    btn_test_voice_title: "点击一次解锁浏览器自动语音播报并试听当前指令",
+    btn_ai: "🤖 AI 参谋",
+    btn_ai_title: "配置可选云端模型 API 异步参谋（0 本地显存占用）",
+    btn_sync: "🔄 检查更新",
+    btn_sync_title: "极速检查上游最新统计快照与多语种词库（按住 Shift 点击可强制全量重下）",
+    btn_scan: "📷 立即扫屏",
+    btn_scan_title: "立即截取主屏识别三选一",
+    btn_upload: "🖼️ 上传/Ctrl+V",
+    btn_upload_title: "也可以直接按 Ctrl+V 粘贴截图测试识别",
+    auto_badge: "全自动托管",
+    voice_tts: "🔊 自动语音播报",
+    voice_tts_title: "三选一弹出或刷卡更新时，耳机直接语音告诉你选哪张、刷哪张",
+    sel_voice_title: "选择播报声线（打游戏时直接播放本地预生成音频，0% 显存占用）",
+    voice_browser: "🌐 浏览器默认",
+    sel_speed_title: "实时调节播报语速（保音调，无需重新生成语音包）",
+    speed_085: "0.85x 慢速",
+    speed_095: "0.95x 舒缓",
+    speed_100: "1.0x 标准",
+    speed_110: "1.1x 偏快",
+    btn_build_pack: "🎙️ 生成全量语音包",
+    btn_build_pack_title: "使用本地 RTX 4070 一次性生成当前主播全套海克斯离线语音包（打游戏时 0 显存占用）",
+    live_tts: "缺词现合",
+    live_tts_title: "遇到未预生成的冷门新卡时，临时唤醒 4070 现场合成并永久缓存（空闲120秒自动释放显存）",
+    auto_sync: "自动读阵容",
+    auto_sync_title: "对局开始时自动同步双方 10 人英雄",
+    auto_ocr: "自动认卡&跟刷",
+    auto_ocr_title: "自动检测游戏窗口弹出的海克斯三选一及每次单卡刷新",
+    auto_record: "选完自动记牌",
+    auto_record_title: "选牌界面关闭后，自动把本轮推荐首选记入已拿海克斯，无需动手点击",
+    monitor_fb: "全屏兜底:",
+    monitor_fb_title: "找不到游戏窗口时，回退扫描选定的显示器全屏",
+    round_slots: "本轮卡槽刷新",
+    slot_btns_title: "游戏内单卡刷新会被自动识别；模拟时也可手动点击切换",
+    btn_reset_slots: "重置卡槽",
+    btn_reset_slots_title: "重置本轮三个卡槽为未刷新",
+    band_label: "分段",
+    band_all: "全体",
+    band_high: "前 5%",
+    band_mid: "中分",
+    presets_label: "演示",
+    preset_jinx: "金克丝 vs 4重坦",
+    preset_kat: "卡特 vs 强控链",
+    preset_bad: "残局搏最后一刷",
+    bench_head: "🎯 选英雄阶段自动推荐（当前英雄 + 替补席胜率 & 阵容缺口排序）",
+    aug_arena_head: "◆ 海克斯三选一",
+    sel_idle: "待命",
+    btn_ai_aug: "🤖 AI 复核海克斯",
+    btn_ai_aug_title: "用云端 AI 复核当前三张卡的机制联动与新卡价值",
+    btn_edit_choices: "✏️ 手动换卡",
+    ally_badge: "己方阵容 MY TEAM",
+    btn_clear_picked: "重置已拿海克斯",
+    btn_clear_picked_title: "清空本局已记录的海克斯",
+    picked_label: "本局已拿海克斯 (自动记录 & 算协同):",
+    btn_add_picked: "+ 手动补录",
+    enemy_badge: "敌方阵容 ENEMY TEAM",
+    enemy_hint: "进游戏自动同步，点击头像也可手动调整",
+    btn_clear_enemies: "清空敌方",
+    item_advisor_head: "⚔️ 实时动态出装顾问",
+    item_mode_offline: "离线推演",
+    item_mode_live: "🟢 局内实时 2999",
+    btn_ai_items: "🤖 AI 复核",
+    btn_ai_items_title: "立即调用云端 AI 复核当前局势与出装（不消耗显存）",
+    core_routes_label: "主流核心三件套骨架",
+    pools_head: "🏆 本英雄在当前阵容下的最强海克斯池（免费刷卡追梦目标）",
+    pools_hint: "已计入当前双方 10 人阵容修正分",
+    picker_select: "选择",
+    picker_placeholder: "输入英文或中文搜索（如 Jinx / 金克丝 / Giant Slayer / 巨人）...",
+    rarity_all: "全部",
+    rarity_silver: "白银 Silver",
+    rarity_gold: "黄金 Gold",
+    rarity_prismatic: "棱彩 Prismatic",
+    ai_modal_title: "🤖 云端 AI 参谋设置（0 本地显存占用）",
+    ai_modal_intro:
+      "统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 阵亡 / 拿新海克斯 / 识别出新卡</strong>时异步介入，严格基于真实战局数据与 tooltip 给出纠偏、新卡评估与联动预警。",
+    ai_enable_label: "启用云端 AI 异步战术参谋",
+    ai_provider_label: "接口协议 (Provider)",
+    ai_provider_gemini: "Google Gemini (推荐 · Interactions API)",
+    ai_provider_openai: "OpenAI 兼容 (DeepSeek / OpenAI / 中转)",
+    ai_preset_label: "推荐模型预设",
+    ai_model_label: "模型 ID (Model)",
+    ai_base_url_label: "Base URL（留空使用官方默认）",
+    ai_key_label: "API Key（仅保存在本地 <code>data_cache/ai_config.json</code>，已加入 .gitignore）",
+    ai_key_placeholder: "粘贴你的 API Key（留空则保留已保存的 Key）",
+    ai_clear_key: "清除 Key",
+    ai_no_key: "未配置 Key",
+    ai_btn_test: "⚡ 测试连通性",
+    ai_btn_save: "💾 保存配置",
+    voice_ready_phrase: "全自动语音播报已激活",
+    voice_on_phrase: "语音播报已开启",
+    band_all_short: "全体",
+    band_high_short: "前5%",
+    band_mid_short: "中分",
+    slot_used: "已刷过",
+    slot_avail: "本槽可刷",
+    low_sample: "(少样本)",
+    wr_total: "综合推荐胜率",
+    wr_base: "基线",
+    rank_in_tier: "同阶池排名",
+    top_pct_fmt: "前 {p}% · {g} 局",
+    beat_best_prob: "单槽超越最高概率",
+    upgrade_prob_fmt: "比本卡变好 {p}",
+    no_desc: "暂无描述",
+    btn_mark_picked: "✓ 改记我选了这张",
+    btn_sim_swap: "🔄 模拟换卡",
+    wait_aug_msg: "等待对局中弹出海克斯三选一画面（0.45 秒自动捕获），或点击下方手动模拟：",
+    btn_pick_aug_manual: "+ 手动选择海克斯卡片",
+    picked_empty: "本局暂未选牌（选牌关闭瞬间会自动按鼠标落点记录你点的是哪张卡）",
+    comp_balanced: "✓ 双方阵容相对均衡，以本英雄海克斯基础强度为主",
+    no_builds: "暂无三件套统计数据",
+    no_items_yet: "暂无装备",
+    boot_owned: "已购鞋子",
+    boot_rec: "动态鞋子",
+    item_next_primary: "下一件主推",
+    item_alt: "针对备选",
+    item_destiny: "✨ 天命",
+    item_ai_agree: "🤖 AI认同",
+    item_ai_pick: "🤖 AI推荐",
+    item_locked: "当前锁定",
+    item_wr_suffix: "胜率",
+    item_pick_prefix: "选取",
+    style_prefix: "流派:",
+    ai_review_loading: "⏳ AI 参谋（{m}）正在复核实时战局...",
+    ai_review_title: "AI 战术复核",
+    ai_review_macro: "路线思路：",
+    ai_review_err: "⚠️ AI 暂未响应（已自动回落纯统计引擎）：",
+    ai_override_fmt: "建议调整为主推 ID {id}",
+    ai_testing: "⏳ 正在测试云端模型连通性...",
+    ai_test_ok: "✅ 连接成功！{m} · 延迟 {ms}ms · {msg}",
+    ai_test_err: "❌ {msg}",
+    ai_saved_on: "🤖 AI 参谋已保存并启用！",
+    ai_saved: "AI 参谋配置已保存",
+    ai_submitted: "🤖 已提交云端 AI 异步分析，稍候 1~2 秒刷新结果",
+    pool_pris: "棱彩 Prismatic Top 5",
+    pool_gold: "黄金 Gold Top 5",
+    pool_silv: "白银 Silver Top 5",
+    games_unit: "局",
+    my_hero_sub: "胜率 {wr}",
+    ally_slot_empty: "+ 队友 #{n}",
+    enemy_slot_empty: "+ 敌方 #{n}",
+    role_tank: "前排坦克",
+    role_squishy: "脆皮",
+    role_bruiser: "战士",
+    dead_timer: " · 阵亡读秒 {s}s",
+    sync_checking: "⏳ 检查中...",
+    sync_btn_label: "🔄 检查更新",
+    sync_syncing: "⏳ 同步中...",
+  },
+  en: {
+    page_title: "HexCoach · ARAM: Mayhem Auto Tactical Assistant",
+    brand_sub: "NA ARAM: MAYHEM AUTO DASHBOARD",
+    meta_loading: "Loading stats...",
+    game_pill_title: "Auto-syncs 10 champions via read-only 127.0.0.1:2999 & LCU API",
+    game_detecting: "Detecting client...",
+    ocr_pill_title: "0.45s lightweight OCR watcher for augment cards & rerolls",
+    ocr_idle: "OCR Ready",
+    btn_test_voice: "🔊 Test Voice",
+    btn_test_voice_title: "Click once to unlock browser voice callouts and test current cue",
+    btn_ai: "🤖 AI Advisor",
+    btn_ai_title: "Configure optional Cloud LLM tactical advisor (0 local VRAM)",
+    btn_sync: "🔄 Check Updates",
+    btn_sync_title: "Incrementally check latest stats & i18n data (Shift+click for force sync)",
+    btn_scan: "📷 Scan Screen",
+    btn_scan_title: "Capture primary screen now for augment cards",
+    btn_upload: "🖼️ Upload/Ctrl+V",
+    btn_upload_title: "You can also press Ctrl+V to paste a screenshot",
+    auto_badge: "FULL AUTO",
+    voice_tts: "🔊 Auto Voice",
+    voice_tts_title: "Speaks pick/reroll instructions on popup & rerolls",
+    sel_voice_title: "Select voice (offline packs use 0% GPU VRAM)",
+    voice_browser: "🌐 Browser Default",
+    sel_speed_title: "Adjust playback speed (pitch preserved)",
+    speed_085: "0.85x Slow",
+    speed_095: "0.95x Calm",
+    speed_100: "1.0x Normal",
+    speed_110: "1.1x Fast",
+    btn_build_pack: "🎙️ Build Voice Pack",
+    btn_build_pack_title: "Pre-synthesize local offline VTuber voice pack (CN packs)",
+    live_tts: "Live Fallback",
+    live_tts_title: "On-demand synthesis for missing clips (auto-unloads after 120s idle)",
+    auto_sync: "Auto Comp",
+    auto_sync_title: "Auto-sync all 10 champions when a game starts",
+    auto_ocr: "Auto OCR",
+    auto_ocr_title: "Auto-detect augment selections and per-slot rerolls",
+    auto_record: "Auto Track Pick",
+    auto_record_title: "Automatically records which augment you clicked when selection closes",
+    monitor_fb: "Full-Screen Fallback:",
+    monitor_fb_title: "Fall back to scanning selected monitor if game window isn't found",
+    round_slots: "Round Slots",
+    slot_btns_title: "Live rerolls auto-detect; click to toggle manually in sim mode",
+    btn_reset_slots: "Reset Slots",
+    btn_reset_slots_title: "Reset all slots to unrolled",
+    band_label: "Rank",
+    band_all: "All",
+    band_high: "Top 5%",
+    band_mid: "Mid",
+    presets_label: "Demo",
+    preset_jinx: "Jinx vs 4 Tanks",
+    preset_kat: "Kat vs Heavy CC",
+    preset_bad: "Last-Roll Gamble",
+    bench_head: "🎯 Champ Select Recommendations (Current + Bench WR & Comp Fit)",
+    aug_arena_head: "◆ Augment Selection",
+    sel_idle: "Standby",
+    btn_ai_aug: "🤖 AI Check Augments",
+    btn_ai_aug_title: "Ask Cloud AI to spot hidden synergies & Day-1 new augment value",
+    btn_edit_choices: "✏️ Swap Card",
+    ally_badge: "MY TEAM",
+    btn_clear_picked: "Reset Augments",
+    btn_clear_picked_title: "Clear recorded augments for this match",
+    picked_label: "Picked Augments (Auto-tracked & Synergies):",
+    btn_add_picked: "+ Add Manually",
+    enemy_badge: "ENEMY TEAM",
+    enemy_hint: "Auto-synced in-game; click any slot to override",
+    btn_clear_enemies: "Clear Enemies",
+    item_advisor_head: "⚔️ Dynamic Item Advisor",
+    item_mode_offline: "Offline Sim",
+    item_mode_live: "🟢 Live 2999",
+    btn_ai_items: "🤖 AI Review",
+    btn_ai_items_title: "Ask Cloud AI to review live threats & item build (0 VRAM)",
+    core_routes_label: "Core 3-Item Routes",
+    pools_head: "🏆 Top Augments Pool for Current Matchup (Reroll Targets)",
+    pools_hint: "Includes 5v5 team-comp modifiers",
+    picker_select: "Select",
+    picker_placeholder: "Search by English or Chinese name (e.g. Jinx, Giant Slayer)...",
+    rarity_all: "All",
+    rarity_silver: "Silver",
+    rarity_gold: "Gold",
+    rarity_prismatic: "Prismatic",
+    ai_modal_title: "🤖 Cloud AI Advisor Settings (0 Local VRAM)",
+    ai_modal_intro:
+      "The statistical engine always responds first. When enabled, the cloud model asynchronously runs on <strong>game start / death / new augment / new cards</strong> using grounded live stats and real tooltips.",
+    ai_enable_label: "Enable Cloud AI Async Tactical Advisor",
+    ai_provider_label: "Provider",
+    ai_provider_gemini: "Google Gemini (Recommended · Interactions API)",
+    ai_provider_openai: "OpenAI-Compatible (DeepSeek / OpenAI / Proxy)",
+    ai_preset_label: "Model Preset",
+    ai_model_label: "Model ID",
+    ai_base_url_label: "Base URL (leave blank for default)",
+    ai_key_label: "API Key (stored locally in <code>data_cache/ai_config.json</code>, gitignored)",
+    ai_key_placeholder: "Paste your API Key (blank keeps existing key)",
+    ai_clear_key: "Clear Key",
+    ai_no_key: "No API Key saved",
+    ai_btn_test: "⚡ Test Connection",
+    ai_btn_save: "💾 Save",
+    voice_ready_phrase: "Voice callouts activated",
+    voice_on_phrase: "Voice callouts enabled",
+    band_all_short: "All",
+    band_high_short: "Top 5%",
+    band_mid_short: "Mid",
+    slot_used: "Rolled",
+    slot_avail: "Can Roll",
+    low_sample: "(Low n)",
+    wr_total: "Adjusted WR",
+    wr_base: "Base",
+    rank_in_tier: "Tier Rank",
+    top_pct_fmt: "Top {p}% · {g} games",
+    beat_best_prob: "Beat Best Odds",
+    upgrade_prob_fmt: "Upgrade {p}",
+    no_desc: "No description available",
+    btn_mark_picked: "✓ Mark Picked",
+    btn_sim_swap: "🔄 Swap Card",
+    wait_aug_msg: "Waiting for augment selection screen (0.45s auto-capture), or pick manually:",
+    btn_pick_aug_manual: "+ Pick Augment Manually",
+    picked_empty: "No augments picked yet (auto-tracked when selection closes)",
+    comp_balanced: "✓ Balanced matchup — baseline augment strength leads",
+    no_builds: "No core build stats available",
+    no_items_yet: "No items yet",
+    boot_owned: "Boots Owned",
+    boot_rec: "Boots",
+    item_next_primary: "Next Core",
+    item_alt: "Situational",
+    item_destiny: "✨ Destiny",
+    item_ai_agree: "🤖 AI Agrees",
+    item_ai_pick: "🤖 AI Pick",
+    item_locked: "Locked",
+    item_wr_suffix: "WR",
+    item_pick_prefix: "Pick",
+    style_prefix: "Style:",
+    ai_review_loading: "⏳ AI advisor ({m}) is reviewing live matchup...",
+    ai_review_title: "AI Tactical Review",
+    ai_review_macro: "Plan: ",
+    ai_review_err: "⚠️ AI unavailable (using statistical engine): ",
+    ai_override_fmt: "Suggests item ID {id}",
+    ai_testing: "⏳ Testing cloud connection...",
+    ai_test_ok: "✅ Connected! {m} · {ms}ms · {msg}",
+    ai_test_err: "❌ {msg}",
+    ai_saved_on: "🤖 AI Advisor saved & enabled!",
+    ai_saved: "AI Advisor settings saved",
+    ai_submitted: "🤖 Cloud AI analysis queued (~1–2s)",
+    pool_pris: "Prismatic Top 5",
+    pool_gold: "Gold Top 5",
+    pool_silv: "Silver Top 5",
+    games_unit: "g",
+    my_hero_sub: "WR {wr}",
+    ally_slot_empty: "+ Ally #{n}",
+    enemy_slot_empty: "+ Enemy #{n}",
+    role_tank: "Tank",
+    role_squishy: "Squishy",
+    role_bruiser: "Bruiser",
+    dead_timer: " · Respawn {s}s",
+    sync_checking: "⏳ Checking...",
+    sync_btn_label: "🔄 Check Updates",
+    sync_syncing: "⏳ Syncing...",
+  },
 };
 
-const SLOT_SHORT_NAMES = ["左槽", "中槽", "右槽", "四槽"];
+function t(key, vars = null) {
+  const dict = I18N[state.uiLang] || I18N.zh;
+  let str = dict[key] ?? I18N.zh[key] ?? key;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      str = str.replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return str;
+}
+
+function applyStaticI18n(lang) {
+  state.uiLang = lang === "en" ? "en" : "zh";
+  document.documentElement.lang = state.uiLang === "en" ? "en" : "zh-CN";
+  document.title = t("page_title");
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const key = el.getAttribute("data-i18n");
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll("[data-i18n-html]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-html");
+    if (key) el.innerHTML = t(key);
+  });
+  document.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-title");
+    if (key) el.title = t(key);
+  });
+  document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+    const key = el.getAttribute("data-i18n-placeholder");
+    if (key) el.placeholder = t(key);
+  });
+  document.querySelectorAll("#langSwitch button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lang === state.uiLang);
+  });
+}
+
+function getRarityLabel(r) {
+  if (state.uiLang === "en") {
+    return { silver: "Silver", gold: "Gold", prismatic: "Prismatic" }[r] || r;
+  }
+  return { silver: "白银 Silver", gold: "黄金 Gold", prismatic: "棱彩 Prismatic" }[r] || r;
+}
+
+function getSlotShortName(idx) {
+  if (state.uiLang === "en") {
+    return ["L", "M", "R", "4th"][idx] || `#${idx + 1}`;
+  }
+  return ["左槽", "中槽", "右槽", "四槽"][idx] || `#${idx + 1}`;
+}
 
 function showToast(msg, ms = 2600) {
   const el = document.getElementById("toastBox");
@@ -73,13 +431,19 @@ function formatSnapshotDate(isoStr) {
   if (!isoStr) return "";
   const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) return "";
-  return ` · ${m[2]}-${m[3]} 快照`;
+  return state.uiLang === "en" ? ` · ${m[2]}-${m[3]} snapshot` : ` · ${m[2]}-${m[3]} 快照`;
 }
 
 function formatRelativeTime(epochSec) {
   const ts = Number(epochSec || 0);
-  if (!ts || ts <= 0) return "启动后自动巡检";
+  if (!ts || ts <= 0) return state.uiLang === "en" ? "auto on start" : "启动后自动巡检";
   const diff = Math.max(0, Date.now() / 1000 - ts);
+  if (state.uiLang === "en") {
+    if (diff < 60) return "just now";
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  }
   if (diff < 60) return "刚刚";
   if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
   if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
@@ -154,12 +518,15 @@ function speakBrowserFallback(text) {
     if (!("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = "zh-CN";
+    const wantEn = state.uiLang === "en";
+    utter.lang = wantEn ? "en-US" : "zh-CN";
     utter.rate = Math.min(1.5, Math.max(0.7, (state.voiceSpeed || 1.0) * 1.05));
     utter.pitch = 1.02;
     const voices = window.speechSynthesis.getVoices() || [];
-    const zhVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("zh"));
-    if (zhVoice) utter.voice = zhVoice;
+    const targetVoice = voices.find(
+      (v) => v.lang && v.lang.toLowerCase().startsWith(wantEn ? "en" : "zh")
+    );
+    if (targetVoice) utter.voice = targetVoice;
     window.speechSynthesis.speak(utter);
   } catch (_) {
     // ignore TTS errors
@@ -173,7 +540,7 @@ async function speakCue(text, force = false, voiceParts = null) {
   playChime();
 
   const vid = state.voiceId || "browser";
-  if (vid === "browser") {
+  if (vid === "browser" || (state.uiLang === "en" && !force)) {
     speakBrowserFallback(text);
     return;
   }
@@ -235,9 +602,11 @@ function renderVoiceControls(vs) {
   const sel = document.getElementById("selVoice");
   if (sel) {
     const voices = vs.voices || [];
-    const signature = voices
-      .map((v) => `${v.id}:${v.actions_ready}/${v.augments_ready}`)
-      .join("|");
+    const signature =
+      `${state.uiLang}|` +
+      voices
+        .map((v) => `${v.id}:${v.actions_ready}/${v.augments_ready}`)
+        .join("|");
     if (sel.dataset.sig !== signature) {
       sel.dataset.sig = signature;
       sel.innerHTML = voices
@@ -246,9 +615,9 @@ function renderVoiceControls(vs) {
             v.id === "browser"
               ? ""
               : v.ready
-              ? ` (${v.actions_ready}词+${v.augments_ready}卡)`
-              : " (未生成)";
-          return `<option value="${escapeHtml(v.id)}">${escapeHtml(v.badge || "")} ${escapeHtml(v.name)}${cov}</option>`;
+              ? (state.uiLang === "en" ? ` (${v.actions_ready}+${v.augments_ready})` : ` (${v.actions_ready}词+${v.augments_ready}卡)`)
+              : (state.uiLang === "en" ? " (not built)" : " (未生成)");
+          return `<option value="${escapeHtml(v.id)}">${escapeHtml(v.badge || "")} ${escapeHtml(v.id === "browser" ? t("voice_browser") : v.name)}${cov}</option>`;
         })
         .join("");
     }
@@ -278,13 +647,13 @@ function renderVoiceControls(vs) {
       btn.disabled = state.voiceId === "browser" || !vs.engine_installed;
       const curVoice = (vs.voices || []).find((v) => v.id === state.voiceId);
       if (!vs.engine_installed) {
-        btn.textContent = "未装本地TTS";
+        btn.textContent = state.uiLang === "en" ? "No Local TTS" : "未装本地TTS";
       } else if (state.voiceId === "browser") {
-        btn.textContent = "🎙️ 选择主播后生成";
+        btn.textContent = state.uiLang === "en" ? "🎙️ Pick Voice" : "🎙️ 选择主播后生成";
       } else if (curVoice && curVoice.augments_total > 0 && curVoice.augments_ready >= curVoice.augments_total && curVoice.actions_ready >= curVoice.actions_total) {
-        btn.textContent = "✅ 语音包已满配";
+        btn.textContent = state.uiLang === "en" ? "✅ Pack Ready" : "✅ 语音包已满配";
       } else {
-        btn.textContent = "🎙️ 生成全量语音包";
+        btn.textContent = t("btn_build_pack");
       }
       btn.title = "使用本地 RTX 4070 一次性合成该主播全套离线语音包（打游戏时 0 显存占用）";
     }
@@ -318,17 +687,32 @@ function renderSnapshot(snap) {
     state.catalogVersion = ds.catalog_version;
   }
 
+  const nextLang = snap.settings?.ui_lang === "en" ? "en" : "zh";
+  if (nextLang !== state.uiLang) {
+    applyStaticI18n(nextLang);
+  }
+
   const matchesM = ds.matches ? (ds.matches / 1e6).toFixed(1) : "?";
   const snapDateTxt = formatSnapshotDate(ds.snapshot_at);
   const checkedTxt = formatRelativeTime(ds.last_checked_at);
   const intervalHrs = ds.auto_interval_hours || 6;
-  const syncTail = ds.syncing
-    ? " · ⏳ 正在后台同步新数据..."
-    : ds.last_check_result === "error"
-    ? " · ⚠️ 上次检查网络失败(使用本地缓存)"
-    : ` · 检查于 ${checkedTxt} (闲时每${intervalHrs}h热更)`;
-  document.getElementById("datasetMeta").textContent =
-    `版本 ${ds.patch || "?"} (#${ds.seq || "?"}) · ${matchesM}M 对局样本${snapDateTxt}${syncTail}`;
+  if (state.uiLang === "en") {
+    const syncTail = ds.syncing
+      ? " · ⏳ Syncing updates..."
+      : ds.last_check_result === "error"
+      ? " · ⚠️ Last check offline (cached)"
+      : ` · checked ${checkedTxt} (auto every ${intervalHrs}h)`;
+    document.getElementById("datasetMeta").textContent =
+      `Patch ${ds.patch || "?"} (#${ds.seq || "?"}) · ${matchesM}M games${snapDateTxt}${syncTail}`;
+  } else {
+    const syncTail = ds.syncing
+      ? " · ⏳ 正在后台同步新数据..."
+      : ds.last_check_result === "error"
+      ? " · ⚠️ 上次检查网络失败(使用本地缓存)"
+      : ` · 检查于 ${checkedTxt} (闲时每${intervalHrs}h热更)`;
+    document.getElementById("datasetMeta").textContent =
+      `版本 ${ds.patch || "?"} (#${ds.seq || "?"}) · ${matchesM}M 对局样本${snapDateTxt}${syncTail}`;
+  }
 
   const gapEl = document.getElementById("patchGapBanner");
   if (ds.patch_gap?.active && ds.patch_gap.note) {
@@ -341,7 +725,7 @@ function renderSnapshot(snap) {
   const syncBtn = document.getElementById("btnSyncData");
   if (syncBtn && !state.manualSyncInFlight) {
     syncBtn.disabled = Boolean(ds.syncing);
-    syncBtn.textContent = ds.syncing ? "⏳ 同步中..." : "🔄 检查更新";
+    syncBtn.textContent = ds.syncing ? t("sync_syncing") : t("sync_btn_label");
   }
 
   // Status pills
@@ -351,16 +735,16 @@ function renderSnapshot(snap) {
   const locTag = gs.locale ? ` · ${gs.region || ""}/${gs.locale}` : "";
   if (gs.connected && gs.phase === "InGame") {
     gDot.className = "dot live";
-    gTxt.textContent = `对局实时同步中 (${gs.source}${locTag})`;
+    gTxt.textContent = state.uiLang === "en" ? `In-Game Live (${gs.source}${locTag})` : `对局实时同步中 (${gs.source}${locTag})`;
   } else if (gs.connected && gs.phase === "ChampSelect") {
     gDot.className = "dot warn";
-    gTxt.textContent = `选英雄阶段 (LCU${locTag})`;
+    gTxt.textContent = state.uiLang === "en" ? `Champ Select (LCU${locTag})` : `选英雄阶段 (LCU${locTag})`;
   } else if (gs.connected) {
     gDot.className = "dot warn";
-    gTxt.textContent = `客户端在线 (${gs.phase}${locTag})`;
+    gTxt.textContent = state.uiLang === "en" ? `Client Online (${gs.phase}${locTag})` : `客户端在线 (${gs.phase}${locTag})`;
   } else {
     gDot.className = "dot";
-    gTxt.textContent = `等待游戏开局 (开局自动接管)`;
+    gTxt.textContent = state.uiLang === "en" ? "Waiting for Game (Auto-Sync)" : "等待游戏开局 (开局自动接管)";
   }
 
   const os = snap.ocr_status || {};
@@ -368,18 +752,32 @@ function renderSnapshot(snap) {
   const oTxt = document.getElementById("ocrStatusText");
   if (os.last_mode === "black_fullscreen") {
     oDot.className = "dot warn";
-    oTxt.textContent = `⚠️ 截到黑屏：请在游戏视频设置改为无边框(Borderless)`;
+    oTxt.textContent =
+      state.uiLang === "en"
+        ? "⚠️ Black screen captured — switch game video mode to Borderless"
+        : "⚠️ 截到黑屏：请在游戏视频设置改为无边框(Borderless)";
   } else if (os.window_found) {
     oDot.className = "dot live";
-    oTxt.textContent = `主屏已锁定 0.45s 跟刷 (${os.last_mode || "监控中"})`;
+    oTxt.textContent =
+      state.uiLang === "en"
+        ? `Locked 0.45s (${os.last_mode || "watching"})`
+        : `主屏已锁定 0.45s 跟刷 (${os.last_mode || "监控中"})`;
   } else if (snap.settings?.scan_monitor_fallback) {
     oDot.className = "dot warn";
-    oTxt.textContent = `全屏兜底监控 #${snap.settings.monitor_index}`;
+    oTxt.textContent =
+      state.uiLang === "en"
+        ? `Full-screen fallback #${snap.settings.monitor_index}`
+        : `全屏兜底监控 #${snap.settings.monitor_index}`;
   } else {
     oDot.className = "dot";
-    oTxt.textContent = os.last_raw_texts?.length
-      ? `最近识别: ${os.last_raw_texts.slice(0, 3).join(" / ")}`
-      : "游戏启动后自动认牌";
+    if (os.last_raw_texts?.length) {
+      oTxt.textContent =
+        state.uiLang === "en"
+          ? `Last OCR: ${os.last_raw_texts.slice(0, 3).join(" / ")}`
+          : `最近识别: ${os.last_raw_texts.slice(0, 3).join(" / ")}`;
+    } else {
+      oTxt.textContent = state.uiLang === "en" ? "OCR auto-starts in-game" : "游戏启动后自动认牌";
+    }
   }
 
   // Controls sync
@@ -399,12 +797,13 @@ function renderSnapshot(snap) {
 
   // Per-slot reroll tracker buttons
   const slotUsed = rs.slot_rerolled || [];
-  document.getElementById("roundBadgeText").textContent = `第 ${rs.round_number || 1} 轮卡槽`;
+  document.getElementById("roundBadgeText").textContent =
+    state.uiLang === "en" ? `R${rs.round_number || 1} Slots` : `第 ${rs.round_number || 1} 轮卡槽`;
   document.getElementById("slotRerollButtons").innerHTML = slotUsed
     .map(
       (used, idx) => `
-      <button class="${used ? "" : "active"}" onclick="toggleSlotRerolled(${idx})" title="点击模拟切换该卡槽是否已刷过">
-        ${SLOT_SHORT_NAMES[idx] || "#" + (idx + 1)}: ${used ? "已刷" : "可刷"}
+      <button class="${used ? "" : "active"}" onclick="toggleSlotRerolled(${idx})">
+        ${getSlotShortName(idx)}: ${used ? (state.uiLang === "en" ? "Used" : "已刷") : (state.uiLang === "en" ? "Roll" : "可刷")}
       </button>`
     )
     .join("");
@@ -413,10 +812,13 @@ function renderSnapshot(snap) {
   const selBadge = document.getElementById("liveSelectionBadge");
   if (selBadge) {
     if (rs.selection_active) {
-      selBadge.textContent = `🟢 选牌中 · 第 ${rs.round_number || 1} 轮`;
+      selBadge.textContent =
+        state.uiLang === "en"
+          ? `🟢 Picking · R${rs.round_number || 1}`
+          : `🟢 选牌中 · 第 ${rs.round_number || 1} 轮`;
       selBadge.className = "live-sel-pill active-now";
     } else {
-      selBadge.textContent = `待命`;
+      selBadge.textContent = t("sel_idle");
       selBadge.className = "live-sel-pill";
     }
   }
@@ -433,7 +835,7 @@ function renderSnapshot(snap) {
           <img class="hero-avatar" src="${escapeHtml(h.icon)}" alt="" />
           <div class="hero-meta">
             <div class="hero-name-en">#${i + 1} ${escapeHtml(h.name_en)} <span class="dmg-pill dmg-${h.damage_type}">${h.damage_type}</span></div>
-            <div class="hero-name-cn">${escapeHtml(h.name_cn)} · 胜率 ${pct(h.win_rate)} ${h.fit_notes?.length ? "· " + escapeHtml(h.fit_notes.join("/")) : ""}</div>
+            <div class="hero-name-cn">${state.uiLang === "en" ? `WR ${pct(h.win_rate)}` : `${escapeHtml(h.name_cn)} · 胜率 ${pct(h.win_rate)}`} ${h.fit_notes?.length ? "· " + escapeHtml(h.fit_notes.join("/")) : ""}</div>
           </div>
         </div>`
       )
@@ -501,7 +903,9 @@ function renderSnapshot(snap) {
 
   const td = ev.comp?.team_damage || {};
   document.getElementById("allyDamageSummary").textContent =
-    `物理 AD ${pct(td.ad_share || 0, 0)} / 魔法 AP ${pct(td.ap_share || 0, 0)} · 前排 ${td.frontline_count || 0} 人`;
+    state.uiLang === "en"
+      ? `AD ${pct(td.ad_share || 0, 0)} / AP ${pct(td.ap_share || 0, 0)} · Frontline ${td.frontline_count || 0}`
+      : `物理 AD ${pct(td.ad_share || 0, 0)} / 魔法 AP ${pct(td.ap_share || 0, 0)} · 前排 ${td.frontline_count || 0} 人`;
 
   const allies = ev.comp?.allies || [];
   const allyHtml = [];
@@ -509,12 +913,12 @@ function renderSnapshot(snap) {
     const h = allies[i];
     if (h) {
       allyHtml.push(
-        `<div class="hero-slot" onclick="openPicker('ally', ${i})" oncontextmenu="removeTeamSlot('ally', ${i}); return false;" title="左键更换 / 右键移除">
+        `<div class="hero-slot" onclick="openPicker('ally', ${i})" oncontextmenu="removeTeamSlot('ally', ${i}); return false;">
           ${renderHeroSlotHtml(h)}
         </div>`
       );
     } else {
-      allyHtml.push(`<div class="hero-slot empty-slot" onclick="openPicker('ally', ${i})">+ 队友 #${i + 2}</div>`);
+      allyHtml.push(`<div class="hero-slot empty-slot" onclick="openPicker('ally', ${i})">${t("ally_slot_empty", { n: i + 2 })}</div>`);
     }
   }
   document.getElementById("allySlots").innerHTML = allyHtml.join("");
@@ -526,12 +930,12 @@ function renderSnapshot(snap) {
     const h = enemies[i];
     if (h) {
       enemyHtml.push(
-        `<div class="hero-slot" onclick="openPicker('enemy', ${i})" oncontextmenu="removeTeamSlot('enemy', ${i}); return false;" title="左键更换 / 右键移除">
+        `<div class="hero-slot" onclick="openPicker('enemy', ${i})" oncontextmenu="removeTeamSlot('enemy', ${i}); return false;">
           ${renderHeroSlotHtml(h)}
         </div>`
       );
     } else {
-      enemyHtml.push(`<div class="hero-slot empty-slot" onclick="openPicker('enemy', ${i})">+ 敌方 #${i + 1}</div>`);
+      enemyHtml.push(`<div class="hero-slot empty-slot" onclick="openPicker('enemy', ${i})">${t("enemy_slot_empty", { n: i + 1 })}</div>`);
     }
   }
   document.getElementById("enemySlots").innerHTML = enemyHtml.join("");
@@ -543,17 +947,21 @@ function renderSnapshot(snap) {
         .map((a) => {
           let tag = "";
           if (rs.last_auto_picked_id === a.id) {
-            tag = rs.last_auto_pick_method === "cursor" ? " · 鼠标识别" : " · 推荐兜底";
+            if (state.uiLang === "en") {
+              tag = rs.last_auto_pick_method === "cursor" ? " · cursor" : " · auto";
+            } else {
+              tag = rs.last_auto_pick_method === "cursor" ? " · 鼠标识别" : " · 推荐兜底";
+            }
           }
-          const disp = a.name_my || a.name_cn || a.name_en;
+          const disp = state.uiLang === "en" ? a.name_en : (a.name_my || a.name_cn || a.name_en);
           return `
         <span class="picked-chip">
           <span>${escapeHtml(disp)}${tag}</span>
-          <button onclick="removePicked('${a.id}')" title="移除">✕</button>
+          <button onclick="removePicked('${a.id}')">✕</button>
         </span>`;
         })
         .join("")
-    : `<span class="sub-hint">本局暂未选牌（选牌关闭瞬间会自动按鼠标落点记录你点的是哪张卡）</span>`;
+    : `<span class="sub-hint">${t("picked_empty")}</span>`;
 
   // Diagnostics
   const diags = ev.comp?.diagnostics || [];
@@ -561,10 +969,10 @@ function renderSnapshot(snap) {
     ? diags
         .map(
           (d) =>
-            `<span class="diag-badge diag-${d.tone || "warn"}" title="${escapeHtml(d.detail)}">⚡ ${escapeHtml(d.title)}：${escapeHtml(d.detail)}</span>`
+            `<span class="diag-badge diag-${d.tone || "warn"}" title="${escapeHtml(d.detail)}">⚡ ${escapeHtml(d.title)}${state.uiLang === "en" ? ": " : "："}${escapeHtml(d.detail)}</span>`
         )
         .join("")
-    : `<span class="diag-badge diag-good">✓ 双方阵容相对均衡，以本英雄海克斯基础强度为主</span>`;
+    : `<span class="diag-badge diag-good">${t("comp_balanced")}</span>`;
 
   // Bottom reference
   renderTopPools(ev.top_augments_by_rarity || {});
@@ -572,6 +980,10 @@ function renderSnapshot(snap) {
 }
 
 function renderHeroSlotHtml(h, subtitleOverride = "", isMain = false) {
+  const roleTxt = h.is_tank ? t("role_tank") : h.is_squishy ? t("role_squishy") : t("role_bruiser");
+  const sub = isMain
+    ? t("my_hero_sub", { wr: pct(h.band_win_rate || h.win_rate) })
+    : subtitleOverride || roleTxt;
   return `
     <img class="hero-avatar" src="${escapeHtml(h.icon)}" alt="${escapeHtml(h.name_en)}" />
     <div class="hero-meta">
@@ -580,7 +992,7 @@ function renderHeroSlotHtml(h, subtitleOverride = "", isMain = false) {
         <span class="dmg-pill dmg-${h.damage_type}">${h.damage_type}</span>
       </div>
       <div class="hero-name-cn">
-        ${escapeHtml(h.name_cn)} · ${isMain ? `胜率 ${pct(h.band_win_rate || h.win_rate)}` : subtitleOverride || (h.is_tank ? "前排坦克" : h.is_squishy ? "脆皮" : "战士")}
+        ${state.uiLang === "en" ? sub : `${escapeHtml(h.name_cn)} · ${sub}`}
       </div>
     </div>
   `;
@@ -591,8 +1003,8 @@ function renderAugmentCards(cards, aiAugState = null) {
   if (!cards.length) {
     arena.innerHTML = `
       <div class="ref-card" style="text-align:center; padding: 28px;">
-        <p style="color: var(--text-muted); margin-bottom: 10px;">等待对局中弹出海克斯三选一画面（0.45 秒自动捕获），或点击下方手动模拟：</p>
-        <button class="btn btn-cyan" onclick="openPicker('choice_slot', 0)">+ 手动选择海克斯卡片</button>
+        <p style="color: var(--text-muted); margin-bottom: 10px;">${t("wait_aug_msg")}</p>
+        <button class="btn btn-cyan" onclick="openPicker('choice_slot', 0)">${t("btn_pick_aug_manual")}</button>
       </div>`;
     return;
   }
@@ -608,11 +1020,11 @@ function renderAugmentCards(cards, aiAugState = null) {
     .map((c) => {
       const tierCls = c.tier === "S+" ? "tier-Splus" : `tier-${c.tier}`;
       const modClass = c.modifier > 0.001 ? "pos-text" : c.modifier < -0.001 ? "neg-text" : "";
-      const slotStateBadge = c.slot_rerolled ? "已刷过" : "本槽可刷";
+      const slotStateBadge = c.slot_rerolled ? t("slot_used") : t("slot_avail");
       const aiNote = aiNoteByAug[String(c.id)];
       const aiNoteHtml = aiNote
         ? `<div class="ai-aug-note ai-tone-${escapeHtml(aiNote.tone || "warn")}">
-            <span class="ai-aug-badge">🤖 ${escapeHtml(aiNote.badge || "AI提示")}</span>
+            <span class="ai-aug-badge">🤖 ${escapeHtml(aiNote.badge || "AI")}</span>
             <span>${escapeHtml(aiNote.note || "")}</span>
           </div>`
         : "";
@@ -629,11 +1041,14 @@ function renderAugmentCards(cards, aiAugState = null) {
         : "";
 
       const tagsHtml = (c.tag_labels || []).length
-        ? `<div class="tag-row">${c.tag_labels.map((t) => `<span class="mini-tag">${escapeHtml(t)}</span>`).join("")}</div>`
+        ? `<div class="tag-row">${c.tag_labels.map((tl) => `<span class="mini-tag">${escapeHtml(tl)}</span>`).join("")}</div>`
         : "";
 
       const iconSrc = c.icon || c.fallback_icon || "";
       const fbSrc = c.fallback_icon || "";
+      const primaryName = state.uiLang === "en" ? (c.name_en || c.display_name) : (c.display_name || c.name_my || c.name_cn);
+      const secondaryName = state.uiLang === "en" ? getRarityLabel(c.rarity) : `${c.sub_name || c.name_en} · ${getRarityLabel(c.rarity)}`;
+      const descText = state.uiLang === "en" ? (c.desc_en || c.desc_cn || t("no_desc")) : (c.desc_cn || c.desc_en || t("no_desc"));
 
       return `
         <article class="aug-card action-${c.action} rarity-${c.rarity}">
@@ -651,29 +1066,29 @@ function renderAugmentCards(cards, aiAugState = null) {
               }
             </div>
             <div class="aug-names">
-              <div class="aug-name-en">${escapeHtml(c.display_name || c.name_my || c.name_cn)}</div>
-              <div class="aug-name-cn">${escapeHtml(c.sub_name || c.name_en)} · ${RARITY_LABELS[c.rarity] || c.rarity} ${c.low_sample ? '<span class="warn-text" style="font-size:11px">(少样本)</span>' : ""}</div>
+              <div class="aug-name-en">${escapeHtml(primaryName)}</div>
+              <div class="aug-name-cn">${escapeHtml(secondaryName)} ${c.low_sample ? `<span class="warn-text" style="font-size:11px">${t("low_sample")}</span>` : ""}</div>
             </div>
             <div class="tier-badge ${tierCls}">${escapeHtml(c.tier)}</div>
           </div>
 
           <div class="metrics-grid">
             <div class="metric-cell">
-              <span class="metric-label">综合推荐胜率</span>
+              <span class="metric-label">${t("wr_total")}</span>
               <span class="metric-val">${pct(c.final_score)}</span>
-              <span class="metric-sub">基线 ${pct(c.base_score)} <span class="${modClass}">${c.modifier ? signedPct(c.modifier) : ""}</span></span>
+              <span class="metric-sub">${t("wr_base")} ${pct(c.base_score)} <span class="${modClass}">${c.modifier ? signedPct(c.modifier) : ""}</span></span>
             </div>
 
             <div class="metric-cell">
-              <span class="metric-label">同阶池排名</span>
+              <span class="metric-label">${t("rank_in_tier")}</span>
               <span class="metric-val">#${c.rank_in_rarity} <span style="font-size:12px;font-weight:500;color:var(--text-muted)">/ ${c.pool_size}</span></span>
-              <span class="metric-sub">前 ${c.top_percent}% · ${(c.games || 0).toLocaleString()} 局</span>
+              <span class="metric-sub">${t("top_pct_fmt", { p: c.top_percent, g: (c.games || 0).toLocaleString() })}</span>
             </div>
 
             <div class="metric-cell">
-              <span class="metric-label">单槽超越最高概率</span>
+              <span class="metric-label">${t("beat_best_prob")}</span>
               <span class="metric-val ${c.prob_beat_best >= 0.12 ? "warn-text" : "pos-text"}">${pct(c.prob_beat_best || 0, 0)}</span>
-              <span class="metric-sub">比本卡变好 ${pct(c.prob_upgrade, 0)}</span>
+              <span class="metric-sub">${t("upgrade_prob_fmt", { p: pct(c.prob_upgrade, 0) })}</span>
             </div>
           </div>
 
@@ -681,13 +1096,13 @@ function renderAugmentCards(cards, aiAugState = null) {
           ${aiNoteHtml}
 
           <div class="aug-desc">
-            <div>${escapeHtml(c.desc_cn || c.desc_en || "暂无描述")}</div>
+            <div>${escapeHtml(descText)}</div>
             ${tagsHtml}
           </div>
 
           <div class="card-footer">
-            <button class="btn btn-cyan btn-sm" onclick="markCardPicked('${c.id}')">✓ 改记我选了这张</button>
-            <button class="btn btn-sm" onclick="openPicker('choice_slot', ${c.slot_index})">🔄 模拟换卡</button>
+            <button class="btn btn-cyan btn-sm" onclick="markCardPicked('${c.id}')">${t("btn_mark_picked")}</button>
+            <button class="btn btn-sm" onclick="openPicker('choice_slot', ${c.slot_index})">${t("btn_sim_swap")}</button>
           </div>
         </article>
       `;
@@ -697,9 +1112,9 @@ function renderAugmentCards(cards, aiAugState = null) {
 
 function renderTopPools(pools) {
   const order = [
-    ["prismatic", "棱彩 Prismatic Top 5", "var(--rarity-prismatic)"],
-    ["gold", "黄金 Gold Top 5", "var(--rarity-gold)"],
-    ["silver", "白银 Silver Top 5", "var(--rarity-silver)"],
+    ["prismatic", t("pool_pris"), "var(--rarity-prismatic)"],
+    ["gold", t("pool_gold"), "var(--rarity-gold)"],
+    ["silver", t("pool_silv"), "var(--rarity-silver)"],
   ];
   document.getElementById("topPoolsGrid").innerHTML = order
     .map(([key, label, color]) => {
@@ -711,7 +1126,7 @@ function renderTopPools(pools) {
             .map(
               (x, idx) => `
               <div class="pool-row">
-                <span><strong>#${idx + 1}</strong> ${escapeHtml(x.display_name || x.name_cn)} <span style="color:var(--text-muted)">(${escapeHtml(x.name_cn !== x.display_name ? x.name_cn : x.name_en)})</span></span>
+                <span><strong>#${idx + 1}</strong> ${escapeHtml(state.uiLang === "en" ? x.name_en : (x.display_name || x.name_cn))} ${state.uiLang === "en" ? "" : `<span style="color:var(--text-muted)">(${escapeHtml(x.name_cn !== x.display_name ? x.name_cn : x.name_en)})</span>`}</span>
                 <span class="${x.modifier > 0 ? "pos-text" : ""}" style="font-weight:700">${pct(x.final_score)}</span>
               </div>`
             )
@@ -728,8 +1143,10 @@ function renderItemIcon(it, sizeClass = "item-icon") {
 }
 
 function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
+  const bandLabel =
+    hero.band_used === "high" ? t("band_high_short") : hero.band_used === "mid" ? t("band_mid_short") : t("band_all_short");
   document.getElementById("heroBaseStatsHint").textContent =
-    `${hero.name_en} (${hero.name_cn}) · ${hero.band_used === "high" ? "前5%" : hero.band_used === "mid" ? "中分" : "全体"}`;
+    state.uiLang === "en" ? `${hero.name_en} · ${bandLabel}` : `${hero.name_en} (${hero.name_cn}) · ${bandLabel}`;
 
   const modeEl = document.getElementById("itemAdvisorMode");
   const styleEl = document.getElementById("itemLockedStyle");
@@ -739,7 +1156,7 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
   const bodyEl = document.getElementById("itemRecommendBody");
 
   if (!ia) {
-    modeEl.textContent = "静态参考";
+    modeEl.textContent = t("item_mode_offline");
     modeEl.className = "advisor-mode-pill";
     styleEl.textContent = "";
     diagEl.innerHTML = "";
@@ -751,9 +1168,9 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
   }
 
   const isLive = ia.mode === "live";
-  modeEl.textContent = isLive ? "🟢 局内实时 2999" : "离线推演";
+  modeEl.textContent = isLive ? t("item_mode_live") : t("item_mode_offline");
   modeEl.className = isLive ? "advisor-mode-pill live" : "advisor-mode-pill";
-  styleEl.textContent = ia.locked_style ? `流派: ${ia.locked_style}` : "";
+  styleEl.textContent = ia.locked_style ? `${t("style_prefix")} ${ia.locked_style}` : "";
 
   // Threat & counter diagnostics strip
   const tp = ia.threat_profile || {};
@@ -771,27 +1188,27 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
   if (aiItemState && aiItemState.status === "loading") {
     aiBoxEl.classList.remove("hidden");
     aiBoxEl.className = "ai-callout loading";
-    aiBoxEl.innerHTML = `⏳ AI 参谋（${escapeHtml(aiItemState.model || "")}）正在复核实时战局...`;
+    aiBoxEl.innerHTML = t("ai_review_loading", { m: escapeHtml(aiItemState.model || "") });
   } else if (aiItemState && aiItemState.status === "ready" && aiItemState.data) {
     const ad = aiItemState.data;
     const overrideNote =
       ad.override_statistical && ad.recommended_item_id
-        ? `<span class="ai-override-pill">建议调整为主推 ID ${escapeHtml(ad.recommended_item_id)}</span>`
+        ? `<span class="ai-override-pill">${t("ai_override_fmt", { id: escapeHtml(ad.recommended_item_id) })}</span>`
         : "";
     aiBoxEl.classList.remove("hidden");
     aiBoxEl.className = "ai-callout ready";
     aiBoxEl.innerHTML = `
       <div class="ai-callout-head">
-        <span>🤖 <strong>${escapeHtml(ad.headline || "AI 战术复核")}</strong> ${overrideNote}</span>
+        <span>🤖 <strong>${escapeHtml(ad.headline || t("ai_review_title"))}</strong> ${overrideNote}</span>
         <span class="ai-meta">${escapeHtml(aiItemState.model || "")} · ${aiItemState.latency_ms || 0}ms</span>
       </div>
       <div class="ai-callout-text">${escapeHtml(ad.reasoning || "")}</div>
-      ${ad.macro_plan ? `<div class="ai-callout-macro">路线思路：${escapeHtml(ad.macro_plan)}</div>` : ""}
+      ${ad.macro_plan ? `<div class="ai-callout-macro">${t("ai_review_macro")}${escapeHtml(ad.macro_plan)}</div>` : ""}
     `;
   } else if (aiItemState && aiItemState.status === "error" && aiItemState.error) {
     aiBoxEl.classList.remove("hidden");
     aiBoxEl.className = "ai-callout error";
-    aiBoxEl.innerHTML = `⚠️ AI 暂未响应（已自动回落纯统计引擎）：${escapeHtml(aiItemState.error)}`;
+    aiBoxEl.innerHTML = `${t("ai_review_err")}${escapeHtml(aiItemState.error)}`;
   } else {
     aiBoxEl.classList.add("hidden");
   }
@@ -802,11 +1219,11 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
     invEl.classList.remove("hidden");
     const goldTxt = ia.current_gold !== null ? `💰 ${Number(ia.current_gold).toLocaleString()}g` : "";
     const statusTxt = ia.self_status?.is_dead
-      ? ` · 阵亡读秒 ${Math.ceil(ia.self_status.respawn_timer || 0)}s`
+      ? t("dead_timer", { s: Math.ceil(ia.self_status.respawn_timer || 0) })
       : "";
     invEl.innerHTML = `
       <div class="inv-items">
-        ${inv.length ? inv.map((it) => renderItemIcon(it, "item-icon-sm")).join("") : `<span class="sub-hint">暂无装备</span>`}
+        ${inv.length ? inv.map((it) => renderItemIcon(it, "item-icon-sm")).join("") : `<span class="sub-hint">${t("no_items_yet")}</span>`}
       </div>
       <div class="inv-gold">${goldTxt}<span class="sub-hint">${statusTxt}</span></div>
     `;
@@ -823,7 +1240,7 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
         ${renderItemIcon(b, "item-icon")}
         <div class="item-rec-info">
           <div class="item-rec-title">
-            <span class="rec-tag tag-boots">${ia.boots.owned ? "已购鞋子" : "动态鞋子"}</span>
+            <span class="rec-tag tag-boots">${ia.boots.owned ? t("boot_owned") : t("boot_rec")}</span>
             <strong>${escapeHtml(b.display_name)}</strong>
             ${b.price_total ? `<span class="item-price">${b.price_total}g</span>` : ""}
           </div>
@@ -844,10 +1261,10 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
         ${renderItemIcon(np, "item-icon")}
         <div class="item-rec-info">
           <div class="item-rec-title">
-            <span class="rec-tag tag-primary">下一件主推</span>
+            <span class="rec-tag tag-primary">${t("item_next_primary")}</span>
             <strong>${escapeHtml(np.display_name)}</strong>
-            ${np.is_destiny ? `<span class="rec-tag tag-destiny">✨ 天命 +${(np.destiny_lift * 100).toFixed(1)}%</span>` : ""}
-            ${isAiPick ? `<span class="rec-tag tag-ai">🤖 AI认同</span>` : ""}
+            ${np.is_destiny ? `<span class="rec-tag tag-destiny">${t("item_destiny")} +${(np.destiny_lift * 100).toFixed(1)}%</span>` : ""}
+            ${isAiPick ? `<span class="rec-tag tag-ai">${t("item_ai_agree")}</span>` : ""}
             ${np.win_rate ? `<span class="pos-text" style="font-size:11.5px;font-weight:700">${pct(np.win_rate)}</span>` : ""}
           </div>
           <div class="item-rec-sub">${escapeHtml((np.reasons || []).join(" · "))}</div>
@@ -867,10 +1284,10 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
         ${renderItemIcon(alt, "item-icon")}
         <div class="item-rec-info">
           <div class="item-rec-title">
-            <span class="rec-tag tag-alt">针对备选</span>
+            <span class="rec-tag tag-alt">${t("item_alt")}</span>
             <strong>${escapeHtml(alt.display_name)}</strong>
-            ${alt.is_destiny ? `<span class="rec-tag tag-destiny">✨ 天命</span>` : ""}
-            ${isAiPick ? `<span class="rec-tag tag-ai">🤖 AI推荐</span>` : ""}
+            ${alt.is_destiny ? `<span class="rec-tag tag-destiny">${t("item_destiny")}</span>` : ""}
+            ${isAiPick ? `<span class="rec-tag tag-ai">${t("item_ai_pick")}</span>` : ""}
             ${alt.win_rate ? `<span style="font-size:11.5px;color:var(--text-muted)">${pct(alt.win_rate)}</span>` : ""}
           </div>
           <div class="item-rec-sub">${escapeHtml((alt.reasons || []).join(" · "))}</div>
@@ -887,7 +1304,7 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
 function renderCoreBuilds(builds, hero) {
   const container = document.getElementById("coreBuildsList");
   if (!builds.length) {
-    container.innerHTML = `<div class="sub-hint">暂无三件套统计数据</div>`;
+    container.innerHTML = `<div class="sub-hint">${t("no_builds")}</div>`;
     return;
   }
   container.innerHTML = builds
@@ -898,11 +1315,11 @@ function renderCoreBuilds(builds, hero) {
           ${(b.items || [])
             .map((it) => renderItemIcon(it, "item-icon-sm"))
             .join('<span style="color:var(--text-muted)">→</span>')}
-          ${b.is_locked ? `<span class="rec-tag tag-locked">当前锁定</span>` : ""}
+          ${b.is_locked ? `<span class="rec-tag tag-locked">${t("item_locked")}</span>` : ""}
         </div>
         <div style="text-align:right">
-          <div style="font-weight:800; color:#34d399; font-size:13px">${pct(b.win_rate)} 胜率</div>
-          <div style="font-size:11px; color:var(--text-muted)">${escapeHtml(b.style_label || "")} · 选取 ${pct(b.pick_rate)}</div>
+          <div style="font-weight:800; color:#34d399; font-size:13px">${pct(b.win_rate)} ${t("item_wr_suffix")}</div>
+          <div style="font-size:11px; color:var(--text-muted)">${escapeHtml(b.style_label || "")} · ${t("item_pick_prefix")} ${pct(b.pick_rate)}</div>
         </div>
       </div>`
     )
@@ -943,10 +1360,12 @@ async function openAiModal() {
     document.getElementById("inpAiModel").value = cfg.model || "gemini-helium";
     document.getElementById("inpAiBaseUrl").value = cfg.base_url || "";
     document.getElementById("aiKeyStatusHint").textContent = cfg.has_api_key
-      ? `✅ 已保存 Key：${cfg.api_key_masked}（仅存于本地，不上传 Git）`
-      : "尚未保存 API Key";
+      ? (state.uiLang === "en"
+          ? `✅ Saved key: ${cfg.api_key_masked} (local only, gitignored)`
+          : `✅ 已保存 Key：${cfg.api_key_masked}（仅存于本地，不上传 Git）`)
+      : t("ai_no_key");
   } catch (err) {
-    showToast(`读取 AI 配置失败: ${err.message}`);
+    showToast(`${err.message}`);
   }
   document.getElementById("aiModal").classList.remove("hidden");
 }
@@ -959,7 +1378,7 @@ async function testAiConnection() {
   const resBox = document.getElementById("aiTestResult");
   resBox.classList.remove("hidden");
   resBox.className = "ai-test-result loading";
-  resBox.textContent = "⏳ 正在测试云端模型连通性...";
+  resBox.textContent = t("ai_testing");
 
   const payload = {
     provider: document.getElementById("selAiProvider").value,
@@ -973,14 +1392,14 @@ async function testAiConnection() {
     const res = await apiPost("/api/ai/test", payload);
     if (res.ok) {
       resBox.className = "ai-test-result ok";
-      resBox.textContent = `✅ 连接成功！${res.model} · 延迟 ${res.latency_ms}ms · ${res.message}`;
+      resBox.textContent = t("ai_test_ok", { m: res.model, ms: res.latency_ms, msg: res.message });
     } else {
       resBox.className = "ai-test-result err";
-      resBox.textContent = `❌ ${res.message || "连接失败"}`;
+      resBox.textContent = t("ai_test_err", { msg: res.message || "Failed" });
     }
   } catch (err) {
     resBox.className = "ai-test-result err";
-    resBox.textContent = `❌ 请求出错: ${err.message}`;
+    resBox.textContent = t("ai_test_err", { msg: err.message });
   }
 }
 
@@ -1001,9 +1420,9 @@ async function saveAiConfig() {
     state.clearKeyOnSave = false;
     renderSnapshot(res.snapshot);
     closeAiModal();
-    showToast(res.config.ready ? "🤖 AI 参谋已保存并启用！" : "AI 参谋配置已保存");
+    showToast(res.config.ready ? t("ai_saved_on") : t("ai_saved"));
   } catch (err) {
-    showToast(`保存 AI 配置失败: ${err.message}`);
+    showToast(`${err.message}`);
   }
 }
 
@@ -1011,9 +1430,9 @@ async function triggerAiAnalyze(scope) {
   try {
     const res = await apiPost("/api/ai/analyze", { scope, force: true });
     renderSnapshot(res.snapshot);
-    showToast("🤖 已提交云端 AI 异步分析，稍候 1~2 秒刷新结果");
+    showToast(t("ai_submitted"));
   } catch (err) {
-    showToast(err.message || "请先配置并启用 AI 参谋", 3500);
+    showToast(err.message || t("ai_no_key"), 3500);
     openAiModal();
   }
 }
@@ -1078,16 +1497,17 @@ function openPicker(kind, slotIndex = 0) {
   const input = document.getElementById("pickerSearchInput");
 
   const isHero = kind === "my_hero" || kind === "ally" || kind === "enemy";
+  const isEn = state.uiLang === "en";
   titleEl.textContent =
     kind === "my_hero"
-      ? "选择你的英雄 (My Champion)"
+      ? (isEn ? "Select Your Champion" : "选择你的英雄 (My Champion)")
       : kind === "ally"
-      ? `选择己方队友 #${slotIndex + 2}`
+      ? (isEn ? `Select Ally #${slotIndex + 2}` : `选择己方队友 #${slotIndex + 2}`)
       : kind === "enemy"
-      ? `选择敌方英雄 #${slotIndex + 1}`
+      ? (isEn ? `Select Enemy #${slotIndex + 1}` : `选择敌方英雄 #${slotIndex + 1}`)
       : kind === "picked"
-      ? "手动补录本局已拿海克斯"
-      : `选择候选海克斯卡槽 #${slotIndex + 1}`;
+      ? (isEn ? "Add Picked Augment" : "手动补录本局已拿海克斯")
+      : (isEn ? `Swap Augment Slot #${slotIndex + 1}` : `选择候选海克斯卡槽 #${slotIndex + 1}`);
 
   rarityBar.classList.toggle("hidden", isHero);
   document.querySelectorAll("#pickerRarityFilters button").forEach((b) => {
@@ -1129,7 +1549,7 @@ function renderPickerItems() {
           <img src="${escapeHtml(h.icon)}" alt="" loading="lazy" />
           <div>
             <div style="font-weight:700; font-size:13px">${escapeHtml(h.name_en)} <span class="dmg-pill dmg-${h.damage_type}">${h.damage_type}</span></div>
-            <div style="font-size:11.5px; color:var(--text-muted)">${escapeHtml(h.name_cn)} · ${pct(h.win_rate)}</div>
+            <div style="font-size:11.5px; color:var(--text-muted)">${state.uiLang === "en" ? `WR ${pct(h.win_rate)}` : `${escapeHtml(h.name_cn)} · ${pct(h.win_rate)}`}</div>
           </div>
         </button>`
       )
@@ -1143,7 +1563,8 @@ function renderPickerItems() {
         a.name_cn.toLowerCase().includes(q) ||
         (a.name_my || "").toLowerCase().includes(q) ||
         (a.name_tw || "").toLowerCase().includes(q) ||
-        (a.tag_labels || []).some((t) => t.includes(q))
+        (a.tag_labels || []).some((t) => t.includes(q)) ||
+        (a.tag_labels_en || []).some((t) => t.toLowerCase().includes(q))
       );
     });
     grid.innerHTML = items
@@ -1153,8 +1574,8 @@ function renderPickerItems() {
         <button class="picker-item" onclick="onPickItem('${a.id}')">
           <img src="${escapeHtml(a.icon || a.fallback_icon)}" onerror="this.style.display='none'" alt="" loading="lazy" />
           <div>
-            <div style="font-weight:700; font-size:13px">${escapeHtml(a.name_my || a.name_cn)} ${a.name_my && a.name_my !== a.name_cn ? `<span style="color:var(--text-muted);font-weight:400">(国服: ${escapeHtml(a.name_cn)})</span>` : ""}</div>
-            <div style="font-size:11.5px; color:var(--text-muted)">${escapeHtml(a.name_en)} · ${RARITY_LABELS[a.rarity] || a.rarity}</div>
+            <div style="font-weight:700; font-size:13px">${escapeHtml(state.uiLang === "en" ? a.name_en : (a.name_my || a.name_cn))} ${state.uiLang !== "en" && a.name_my && a.name_my !== a.name_cn ? `<span style="color:var(--text-muted);font-weight:400">(国服: ${escapeHtml(a.name_cn)})</span>` : ""}</div>
+            <div style="font-size:11.5px; color:var(--text-muted)">${state.uiLang === "en" ? getRarityLabel(a.rarity) : `${escapeHtml(a.name_en)} · ${getRarityLabel(a.rarity)}`}</div>
           </div>
         </button>`
       )
@@ -1229,7 +1650,31 @@ async function init() {
     .join("");
 
   const stResp = await fetch("/api/state");
-  renderSnapshot(await stResp.json());
+  let initialSnap = await stResp.json();
+
+  // Support `?lang=en` / `?lang=zh` shareable links for US colleagues!
+  const urlLang = new URLSearchParams(window.location.search).get("lang");
+  if (urlLang === "en" || urlLang === "zh") {
+    applyStaticI18n(urlLang);
+    if (initialSnap?.settings?.ui_lang !== urlLang) {
+      try {
+        initialSnap = await apiPost("/api/state", { ui_lang: urlLang });
+      } catch (_) {}
+    }
+  } else {
+    applyStaticI18n(initialSnap?.settings?.ui_lang === "en" ? "en" : "zh");
+  }
+
+  renderSnapshot(initialSnap);
+
+  document.querySelectorAll("#langSwitch button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const nextLang = btn.dataset.lang === "en" ? "en" : "zh";
+      applyStaticI18n(nextLang);
+      await updateBackendState({ ui_lang: nextLang });
+      showToast(nextLang === "en" ? "Switched to English UI" : "已切换为中文界面");
+    });
+  });
 
   // Voice TTS toggle, VTuber voice selector, live fallback & offline pack builder
   document.getElementById("chkVoiceTts").addEventListener("change", (e) => {

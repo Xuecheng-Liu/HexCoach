@@ -24,7 +24,7 @@ from typing import Any
 
 import requests
 
-from .tags import AUGMENT_TAG_LABELS_CN, classify_augment, classify_hero
+from .tags import AUGMENT_TAG_LABELS_CN, AUGMENT_TAG_LABELS_EN, classify_augment, classify_hero
 
 log = logging.getLogger(__name__)
 
@@ -825,6 +825,7 @@ class DataStore:
                 "fallback_icon": sba.get("icon") or "",
                 "tags": tags,
                 "tag_labels": [AUGMENT_TAG_LABELS_CN[t] for t in tags if t in AUGMENT_TAG_LABELS_CN],
+                "tag_labels_en": [AUGMENT_TAG_LABELS_EN[t] for t in tags if t in AUGMENT_TAG_LABELS_EN],
                 "in_current_stats": str(aid) in stat_augs,
             }
 
@@ -889,7 +890,7 @@ class DataStore:
         elif loc == "zh_CN":
             primary = n_cn
         elif loc == "en_US":
-            primary = n_en
+            return n_en, ""
         else:
             primary = n_my
 

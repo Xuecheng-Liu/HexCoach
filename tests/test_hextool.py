@@ -469,3 +469,43 @@ def test_taffy_persona_styling(store: DataStore) -> None:
     assert "先留住左卡保底别动哦，快去刷中卡和右卡，谢谢喵！" in texts
     assert "返璞归真喵！" in texts
     assert "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！" in texts
+
+
+def test_english_ui_mode_and_state_persistence(store: DataStore, tmp_path) -> None:
+    ez = store.resolve_hero_id("Ezreal")
+    assert ez is not None
+    allies = [store.resolve_hero_id(x) for x in ("Zed", "Talon", "Jayce", "Pyke")]
+    enemies = [store.resolve_hero_id(x) for x in ("Sion", "Ornn", "Leona", "DrMundo", "Swain")]
+
+    res = evaluate_choices(
+        store,
+        ez,
+        ["1001", "1002", "1004"],
+        ally_ids=allies,
+        enemy_ids=enemies,
+        ui_lang="en",
+        client_locale="en_US",
+    )
+    assert res["cards"][0]["slot_label"] == "LEFT"
+    assert res["cards"][0]["display_name"] == store.augments["1001"]["name_en"]
+    assert res["cards"][0]["sub_name"] == ""
+    assert any("Enemy" in d["title"] or "Single-Damage" in d["title"] for d in res["comp"]["diagnostics"])
+    assert any(k in res["voice_cue"] for k in ("Pick", "Keep", "reroll"))
+
+    ranked = rank_bench_heroes(
+        store,
+        candidate_hero_ids=["Ornn", "Zed"],
+        locked_ally_ids=[store.resolve_hero_id(x) for x in ("Jinx", "Lux", "Xerath")],
+        ui_lang="en",
+    )
+    ornn_entry = next(x for x in ranked if x["alias"] == "Ornn")
+    assert any("Frontline" in n for n in ornn_entry["fit_notes"])
+
+    app = create_app(store=store, start_workers=False)
+    app.state.controller.user_prefs_path = tmp_path / "user_prefs.json"
+    client = TestClient(app)
+    upd = client.post("/api/state", json={"ui_lang": "en"}).json()
+    assert upd["settings"]["ui_lang"] == "en"
+    assert upd["evaluation"]["cards"][0]["slot_label"] == "LEFT"
+    assert upd["item_advice"]["boots"]["item"]["sub_name"] == ""
+    assert "ui_lang" in (tmp_path / "user_prefs.json").read_text(encoding="utf-8")

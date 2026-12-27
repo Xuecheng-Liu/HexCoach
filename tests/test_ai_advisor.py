@@ -119,6 +119,18 @@ def test_gemini_interactions_payload_and_whitelist(tmp_path: Path, monkeypatch: 
     )
     assert submitted_dup is False
 
+    # Switching ui_lang='en' uses a distinct cache fingerprint and English system prompt
+    submitted_en = adv.request_item_advice(
+        context={"my_hero": "Jinx", "candidates": [{"id": "3036"}]},
+        legal_item_ids=["3036", "3031"],
+        force=False,
+        ui_lang="en",
+    )
+    assert submitted_en is True
+    st_en = _wait_not_loading(adv, "item")
+    assert st_en["status"] == "ready"
+    assert "English" in captured["body"]["system_instruction"]
+
 
 def test_openai_compatible_augment_and_timeout_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HEXCOACH_AI_API_KEY", raising=False)

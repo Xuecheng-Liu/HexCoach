@@ -465,13 +465,19 @@ class AIAdvisor:
             raise ValueError(f"模型未返回合法 JSON ({status_part}text={snippet!r})")
         return parsed, latency_ms
 
-    def test_connection(self, override_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    def test_connection(
+        self,
+        override_cfg: dict[str, Any] | None = None,
+        ui_lang: str = "zh",
+    ) -> dict[str, Any]:
+        is_en = ui_lang == "en"
+        ok_msg = "Connected" if is_en else "连接成功"
         cfg = self._effective_config(override_cfg)
         try:
             data, latency_ms = self._call_llm_json(
                 cfg=cfg,
                 system_instruction="Return strictly JSON matching the schema.",
-                user_prompt='Reply with {"ok": true, "message": "连接成功"}',
+                user_prompt=f'Reply with {{"ok": true, "message": "{ok_msg}"}}',
                 schema=PING_SCHEMA,
                 max_output_tokens=512,
                 thinking_level="low",
@@ -481,7 +487,7 @@ class AIAdvisor:
                 "latency_ms": latency_ms,
                 "provider": cfg["provider"],
                 "model": cfg["model"],
-                "message": str(data.get("message") or "连接成功"),
+                "message": str(data.get("message") or ok_msg),
             }
         except Exception as exc:
             return {
@@ -489,7 +495,7 @@ class AIAdvisor:
                 "latency_ms": 0,
                 "provider": cfg["provider"],
                 "model": cfg["model"],
-                "message": f"连接失败: {exc}",
+                "message": (f"Connection failed: {exc}" if is_en else f"连接失败: {exc}"),
             }
 
     # ------------------------------------------------------------------
@@ -539,6 +545,7 @@ class AIAdvisor:
         context: dict[str, Any],
         legal_item_ids: list[str] | set[str],
         force: bool = False,
+        ui_lang: str = "zh",
     ) -> bool:
         """Queue async item-build review. Returns True if a new job was submitted."""
         cfg = self._effective_config()
@@ -548,7 +555,8 @@ class AIAdvisor:
         if not legal_set:
             return False
 
-        fp = _fingerprint({"kind": "item", "ctx": context, "legal": sorted(legal_set)})
+        lang = "en" if ui_lang == "en" else "zh"
+        fp = _fingerprint({"kind": "item", "lang": lang, "ctx": context, "legal": sorted(legal_set)})
         with self._lock:
             if not force and fp in self._item_cache:
                 self._item_state = dict(self._item_cache[fp])
@@ -567,11 +575,19 @@ class AIAdvisor:
             }
         self._notify()
 
-        sys_prompt = (
-            "你是《英雄联盟》海克斯大乱斗（ARAM: Mayhem）出装战术参谋。"
-            "严格只根据输入中的真实战局数据、已拿海克斯描述与合法候选装备池进行推理，严禁编造不存在的装备ID或虚构数值。"
-            "你的 recommended_item_id 必须来自 candidates 中的 id（否则留空）。用精炼、接地气的中文给出 JSON。"
-        )
+        if lang == "en":
+            sys_prompt = (
+                "You are a League of Legends ARAM: Mayhem tactical item build advisor. "
+                "Base your analysis strictly on the provided live match data, picked augment tooltips, and legal candidate items. "
+                "Never invent item IDs or stats. `recommended_item_id` must be from `candidates[].id` (or empty string). "
+                "Respond strictly in concise, natural English JSON."
+            )
+        else:
+            sys_prompt = (
+                "你是《英雄联盟》海克斯大乱斗（ARAM: Mayhem）出装战术参谋。"
+                "严格只根据输入中的真实战局数据、已拿海克斯描述与合法候选装备池进行推理，严禁编造不存在的装备ID或虚构数值。"
+                "你的 recommended_item_id 必须来自 candidates 中的 id（否则留空）。用精炼、接地气的中文给出 JSON。"
+            )
         user_prompt = json.dumps(context, ensure_ascii=False)
 
         def _worker() -> None:
@@ -621,6 +637,7 @@ class AIAdvisor:
         context: dict[str, Any],
         legal_augment_ids: list[str] | set[str],
         force: bool = False,
+        ui_lang: str = "zh",
     ) -> bool:
         """Queue async slow-track augment blind-spot review. Returns True if submitted."""
         cfg = self._effective_config()
@@ -630,7 +647,8 @@ class AIAdvisor:
         if not legal_set:
             return False
 
-        fp = _fingerprint({"kind": "augment", "ctx": context, "legal": sorted(legal_set)})
+        lang = "en" if ui_lang == "en" else "zh"
+        fp = _fingerprint({"kind": "augment", "lang": lang, "ctx": context, "legal": sorted(legal_set)})
         with self._lock:
             if not force and fp in self._augment_cache:
                 self._augment_state = dict(self._augment_cache[fp])
@@ -649,12 +667,21 @@ class AIAdvisor:
             }
         self._notify()
 
-        sys_prompt = (
-            "你是《英雄联盟》海克斯大乱斗（ARAM: Mayhem）海克斯机制复核参谋。"
-            "你的任务是补足统计数据的盲区：重点识别 (1) 样本极低或首日新卡（unseen=true）的真实实战价值；"
-            "(2) 候选卡与已拿海克斯/英雄技能之间未写进规则表的隐藏联动或机制冲突。"
-            "只准输出合法候选 augment_id，严禁脱离提供的 tooltip 瞎编效果。只对真正有价值的发现输出 card_notes。输出 JSON。"
-        )
+        if lang == "en":
+            sys_prompt = (
+                "You are a League of Legends ARAM: Mayhem augment mechanics reviewer. "
+                "Spot blind-spots missed by static stats: (1) true value of unseen/low-sample new augments from their tooltips; "
+                "(2) hidden synergies or mechanical conflicts with picked augments or champion kit. "
+                "Only output legal candidate `augment_id`s and never invent effects outside the provided tooltips. "
+                "Respond strictly in concise English JSON (`summary`, `card_notes` with short `badge` and 1-line `note`)."
+            )
+        else:
+            sys_prompt = (
+                "你是《英雄联盟》海克斯大乱斗（ARAM: Mayhem）海克斯机制复核参谋。"
+                "你的任务是补足统计数据的盲区：重点识别 (1) 样本极低或首日新卡（unseen=true）的真实实战价值；"
+                "(2) 候选卡与已拿海克斯/英雄技能之间未写进规则表的隐藏联动或机制冲突。"
+                "只准输出合法候选 augment_id，严禁脱离提供的 tooltip 瞎编效果。只对真正有价值的发现输出 card_notes。输出 JSON。"
+            )
         user_prompt = json.dumps(context, ensure_ascii=False)
 
         def _worker() -> None:

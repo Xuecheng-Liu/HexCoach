@@ -235,3 +235,23 @@ def test_destiny_augment_boost_and_hero_guardrail(store: DataStore) -> None:
             store.hero_items.pop(lux, None)
         else:
             store.hero_items[lux] = orig
+
+
+def test_english_item_recommendations(store: DataStore) -> None:
+    jinx = store.resolve_hero_id("Jinx")
+    enemies = [store.resolve_hero_id(x) for x in ("Sion", "Ornn", "Leona", "DrMundo", "Swain")]
+    res = recommend_items(
+        store=store,
+        my_hero_id=jinx,
+        enemy_ids=enemies,
+        live_match=None,
+        client_locale="en_US",
+        ui_lang="en",
+    )
+    assert res["next_primary"] is not None
+    assert res["next_primary"]["sub_name"] == ""
+    assert res["boots"]["item"]["sub_name"] == ""
+    assert res["boots"]["reason"] and all(ord(ch) < 128 or ch in "—·" for ch in res["boots"]["reason"])
+    assert res["locked_style"] in ("Crit", "On-Hit", "Lethality", "Core Build", "Meta Core", "Bruiser", "AP Burst", "AP Burn", "Tank", "Enchanter")
+    gp = _compute_gold_plan(store, "3031", owned_component_ids=["1038"], current_gold=1000, locale="en_US", ui_lang="en")
+    assert "away" in gp["gold_hint"] or "Buy" in gp["gold_hint"] or "Total" in gp["gold_hint"]
