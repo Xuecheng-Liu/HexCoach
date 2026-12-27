@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg-deep: #070b12;
   --bg-panel: #0e1522;
   --bg-panel-alt: #131c2e;
@@ -787,7 +787,7 @@ body {
 /* 3-Card Decision Arena */
 .cards-arena {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 9px;
 }
 
@@ -800,6 +800,7 @@ body {
   flex-direction: column;
   gap: 7px;
   position: relative;
+  min-width: 0;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -1571,4 +1572,24 @@ body {
 
 .hidden {
   display: none !important;
+}
+
+/* SSE Stream & Overlay Link Enhancements */
+.sse-pill {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.sse-pill .dot.live {
+  background: var(--hex-cyan);
+  box-shadow: 0 0 8px var(--hex-cyan);
+}
+.btn-overlay-link {
+  text-decoration: none;
+}
+.ai-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.08);
+  padding: 1px 4px;
+  border-radius: 4px;
 }

@@ -23,13 +23,13 @@
 5. **实时动态出装顾问（方案 A，`127.0.0.1:2999` 只读接入）**：
    - 副屏采用 **单屏左右同显布局**，左侧显示海克斯三选一与双方 5v5 阵容，右侧并排固定 **实时动态出装顾问**，一屏看清无需滚动。
    - 融合主流核心三件套锁定（`core_builds.json`）、已拿海克斯天命联动增益（`hero_augment_items.json`）、英雄适配护栏（`hero_items.json`）与唯一被动互斥过滤，实时计算敌方物魔威胁占比、识破非传统出装（如纯 AP 石头人）、真实堆甲/堆魔抗/堆血、队友重伤去重、动态鞋子及回城金币合成差额提示（未开局自动退化为离线 5v5 推演）。
-6. **可选云端 AI 异步参谋（0 本地显存占用）**：
-   - 轻量 REST 直连 **Google Gemini Interactions API**（默认 `gemini-helium` + `thinking_level: "low"`）与 **OpenAI 兼容接口**（DeepSeek / OpenAI / 中转网关），不占本地显卡显存。
-   - 严格基于实时战局数据、真实 tooltip 原文与合法候选池 ID 白名单推理（防幻觉）。仅在开局 / 阵亡 / 拿新海克斯 / 识别出新卡时异步介入（补充首日新卡评估与规则外隐藏联动/冲突预警）；关闭、断网或超时 100% 静默回落纯统计引擎。密钥仅保存在本地 `.gitignore` 忽略的 `data_cache/ai_config.json`（或 `HEXCOACH_AI_*` 环境变量）。
+6. **可选本地 Ollama / 云端 AI 异步参谋**：
+   - 支持 **本地 Ollama** 原生 `/api/chat`（默认 `qwen3:8b`，免 API Key、`\$0.0` 成本、结构化 JSON Schema，选人阶段自动预热显存、空闲自动卸载）、**Google Gemini Interactions API**（默认 `gemini-3.5-flash-lite` + `thinking_level: "low"`）与 **OpenAI 兼容接口**（DeepSeek / OpenAI / LM Studio / 中转网关），底层使用连接池化的 `httpx.Client` 并支持 429/5xx 短退避重试。
+   - 严格基于实时战局数据、真实 tooltip 原文与合法候选池 ID 白名单推理（防幻觉 + AD/AP 越界护栏）。仅在开局 / 阵亡 / 拿新海克斯 / 识别出新卡时异步介入（补充首日新卡评估与规则外隐藏联动/冲突预警）；关闭、断网或超时 100% 静默回落纯统计引擎。密钥仅保存在本地 `.gitignore` 忽略的 `data_cache/ai_config.json`（或 `HEXCOACH_AI_*` 环境变量）。
 7. **全自动增量热更新 + 美服大版本首日衔接**：
    - 启动时秒加载本地缓存，后台异步通过 4KB `SHA-256` 清单与 HTTP `ETag` 增量检查更新；长驻期间**仅在非对局闲时**每 6 小时自动巡检并原子热替换。
    - 遇到美服比统计库早更新 1~2 天的大版本首日，自动拉取 CommunityDragon 最新四语种海克斯译名保障新卡 OCR 正常识别，并加密至每 1 小时追更统计库；副屏右上角亦提供 **`🔄 检查更新`** 一键刷新按钮。
-8. **本地 RTX 4070 VTuber 语音播报（IndexTTS-2.5 + GPT-SoVITS v2Pro 双引擎离线语音包）**：
+8. **本地 GPU VTuber 语音播报（IndexTTS-2.5 + GPT-SoVITS v2Pro 双引擎离线语音包）**：
    - 预置 **`🌸 东雪莲`（GPT-SoVITS v2Pro 微调权重）、`🐱 永雏塔菲`、`🦈 七海Nana7mi`、`🩶 灰泽满`、`🎀 阿梓`、`🍵 奶绿`** 6 位主播参考干声与专属人设台词，支持实时语速调节（`0.85x–1.1x`），也可将任意 5~10 秒干声放入 `voices/custom/` 自动添加自定义角色。
    - 打游戏期间直接毫秒级拼接本地预生成的 `.wav` 片段，**0% 显存占用、0 延迟**；副屏一键生成全量离线语音包（支持断点续传），可选开启「缺词现合」（120 秒空闲自动卸载释放显存）。
    - 预合成语音包与离线数据缓存可直接从 [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) 下载并解压到仓库根目录即用。
@@ -51,9 +51,31 @@
 数据日常会自动在后台增量热更新，常用命令行参数：
 
 ```powershell
-.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser  # 允许同一局域网下的手机/平板作为副屏访问
-.\.venv\Scripts\python.exe -m hextool --sync-only                  # 极速增量检查更新后退出
-.\.venv\Scripts\python.exe -m hextool --sync                       # 强制全量重下并启动
+.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser --lan-token <secret>  # 局域网副屏访问，并用可选令牌保护远程管理接口
+.\.venv\Scripts\python.exe -m hextool --sync-only                                       # 极速增量检查更新后退出
+.\.venv\Scripts\python.exe -m hextool --sync                                            # 强制全量重下并启动
+```
+
+## 架构与开发
+
+后端采用分层模块化单体设计（`hextool/domain/`、`hextool/ai/`、`hextool/engine/`、`hextool/api/`）：
+
+- **SSE 实时推送**：`GET /api/events`（基于线程安全 `EventBroker`，推送 `snapshot`、`state_changed`、`ocr_update`、`riot_poll`、`ai_updated` 事件）
+- **双视图 Preact + TypeScript 前端（`frontend/`）**：基于 Vite + `@preact/signals` + `openapi-typescript`（从 FastAPI OpenAPI 自动生成类型），构建产物输出至 `hextool/static/dist/`，普通用户运行零 Node.js 依赖。同时提供 **`/`**（副屏战术台）与 **`/overlay`**（透明游戏内 HUD 预览：`/overlay?preview=augments|bench|items|all`）。
+- **可观测性与契约**：`GET /healthz`、`GET /api/diagnostics`（局域网需令牌），以及 `/docs` 自动生成的 OpenAPI Schema
+- **统一配置**：支持 `HEXCOACH_*` 环境变量，优先级为 `CLI > 环境变量 > 默认值`
+
+```powershell
+uv sync                                                                # 按 uv.lock 安装运行与开发依赖
+.\.venv\Scripts\python.exe -m pytest -q                                # 运行离线单元测试
+.\.venv\Scripts\python.exe -m ruff check hextool tests scripts tts_engine/live_server.py
+.\.venv\Scripts\python.exe -m mypy hextool
+.\.venv\Scripts\python.exe -m bandit -r hextool tts_engine/live_server.py -c pyproject.toml -ll -q
+.\.venv\Scripts\python.exe scripts/export_openapi.py frontend/openapi.json  # 导出 OpenAPI Schema 供 TS 类型生成
+npm --prefix frontend run gen:types                                    # 重新生成 frontend/src/api/schema.d.ts
+npm --prefix frontend run typecheck                                    # TypeScript 严格类型检查
+npm --prefix frontend test                                             # Vitest 前端单元测试
+npm --prefix frontend run build                                        # 重新构建 hextool/static/dist/
 ```
 
 ## 数据来源与致谢

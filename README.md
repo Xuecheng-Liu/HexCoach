@@ -23,9 +23,9 @@ A local, zero-touch augment pick, per-slot reroll EV, real-time dynamic item bui
 5. **Real-Time Dynamic Item Build Advisor (Live `127.0.0.1:2999`)**:
    - Single-screen side-by-side cockpit layout keeps the 3 Augment cards, 5v5 comp, and **Dynamic Item Advisor** visible together with no scrolling required.
    - Combines core route locking (`core_builds.json`), Destiny Augment net win-rate lifts (`hero_augment_items.json`), hero suitability guardrails (`hero_items.json`), and unique-passive exclusivity filtering with live `2999` signals: enemy AD/AP threat & off-meta build detection (e.g. full AP Malphite), armor/MR/HP stacking counters, ally Grievous Wounds deduplication, dynamic boots, and gold/component combine hints. Gracefully falls back to offline 5v5 simulation between matches.
-6. **Optional Cloud AI Asynchronous Tactical Advisor (0% Local VRAM)**:
-   - Supports **Google Gemini Interactions API** (`gemini-helium` default with `thinking_level: "low"`) and **OpenAI-compatible APIs** (DeepSeek, OpenAI, or compatible proxies) via lightweight REST calls — zero local GPU/VRAM usage.
-   - Grounded strictly in live match data, real tooltips, and statistical candidate allowlists (anti-hallucination whitelist). Runs asynchronously on game start, death, augment pick, and augment popup (Day-1 new card & hidden synergy badges) with 100% silent fallback when disabled, offline, or timed out. Keys remain strictly local in gitignored `data_cache/ai_config.json` (or `HEXCOACH_AI_*` env vars).
+6. **Optional Local Ollama / Cloud AI Asynchronous Tactical Advisor**:
+   - Supports **local Ollama** native `/api/chat` (`qwen3:8b` default, zero API key, `$0.0` cost, structured JSON schema, ChampSelect VRAM warmup & idle auto-unload), **Google Gemini Interactions API** (`gemini-3.5-flash-lite` default with `thinking_level: "low"`), and **OpenAI-compatible APIs** (DeepSeek, OpenAI, LM Studio, or compatible gateways) via pooled `httpx.Client` with bounded 429/5xx retries.
+   - Grounded strictly in live match data, real tooltips, and statistical candidate allowlists (anti-hallucination whitelist + AD/AP guardrails). Runs asynchronously on game start, death, augment pick, and augment popup (Day-1 new card & hidden synergy badges) with 100% silent fallback when disabled, offline, or timed out. Keys remain strictly local in gitignored `data_cache/ai_config.json` (or `HEXCOACH_AI_*` env vars).
 7. **Incremental Hot-Swap Sync + NA Day-1 Patch Bridge**:
    - Loads cached stats instantly on startup and checks for updates asynchronously using a 4 KB `SHA-256` manifest and HTTP `ETag` caching. While running idle (never mid-match), refreshes every 6 hours with atomic hot-swapping.
    - On NA patch mornings when the game updates 1–2 days ahead of the stats dataset, automatically pulls 4-locale augment names from CommunityDragon to keep OCR working and polls every 1 hour until new stats land. A one-click **`🔄`** refresh button is also available in the dashboard header.
@@ -51,9 +51,31 @@ A local, zero-touch augment pick, per-slot reroll EV, real-time dynamic item bui
 Stats sync incrementally in the background during normal use. Useful CLI options:
 
 ```powershell
-.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser  # Allow a phone/tablet on the same LAN as a companion screen
-.\.venv\Scripts\python.exe -m hextool --sync-only                  # Fast incremental check and exit
-.\.venv\Scripts\python.exe -m hextool --sync                       # Force full redownload and launch
+.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser --lan-token <secret>  # LAN companion screen + optional token for remote admin actions
+.\.venv\Scripts\python.exe -m hextool --sync-only                                       # Fast incremental check and exit
+.\.venv\Scripts\python.exe -m hextool --sync                                            # Force full redownload and launch
+```
+
+## Architecture & Development
+
+HexCoach follows a layered local-engine architecture (`hextool/domain/`, `hextool/ai/`, `hextool/engine/`, `hextool/api/`):
+
+- **Real-time SSE Stream**: `GET /api/events` (pushing `snapshot`, `state_changed`, `ocr_update`, `riot_poll`, and `ai_updated` events from a thread-safe `EventBroker`)
+- **Dual-Surface Preact + TypeScript Frontend (`frontend/`)**: Built with Vite + `@preact/signals` + `openapi-typescript` (types generated from FastAPI OpenAPI schema), compiling into `hextool/static/dist/` so end users need zero Node.js at runtime. Serves both **`/`** (Companion Dashboard) and **`/overlay`** (transparent HUD preview: `/overlay?preview=augments|bench|items|all`).
+- **Observability & Contracts**: `GET /healthz`, `GET /api/diagnostics` (LAN-guarded), and auto-generated OpenAPI schema at `/docs`
+- **Unified Settings**: `HEXCOACH_*` environment variables with CLI override precedence (`CLI > Env > Defaults`)
+
+```powershell
+uv sync                                                                # Install runtime + dev dependencies from uv.lock
+.\.venv\Scripts\python.exe -m pytest -q                                # Run hermetic offline test suite
+.\.venv\Scripts\python.exe -m ruff check hextool tests scripts tts_engine/live_server.py
+.\.venv\Scripts\python.exe -m mypy hextool
+.\.venv\Scripts\python.exe -m bandit -r hextool tts_engine/live_server.py -c pyproject.toml -ll -q
+.\.venv\Scripts\python.exe scripts/export_openapi.py frontend/openapi.json  # Export OpenAPI schema for TS types
+npm --prefix frontend run gen:types                                    # Regenerate frontend/src/api/schema.d.ts
+npm --prefix frontend run typecheck                                    # Strict TypeScript check
+npm --prefix frontend test                                             # Vitest frontend unit tests
+npm --prefix frontend run build                                        # Rebuild hextool/static/dist/
 ```
 
 ## Data Sources & Acknowledgments

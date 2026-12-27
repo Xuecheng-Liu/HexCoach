@@ -31,3 +31,7 @@ voices/custom/*
 *.part
 .DS_Store
 Thumbs.db
+
+# Frontend build toolchain artifacts (dist/ and schema.d.ts remain git-tracked)
+frontend/node_modules/
+frontend/openapi.json
