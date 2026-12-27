@@ -10,6 +10,7 @@ const state = {
   lastAnnouncedSeq: -1,
   voiceEnabled: true,
   voiceId: "browser",
+  voiceSpeed: 1.0,
   liveTtsFallback: false,
   currentAudio: null,
   currentAudioUrl: null,
@@ -152,7 +153,7 @@ function speakBrowserFallback(text) {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = "zh-CN";
-    utter.rate = 1.22;
+    utter.rate = Math.min(1.5, Math.max(0.7, (state.voiceSpeed || 1.0) * 1.05));
     utter.pitch = 1.02;
     const voices = window.speechSynthesis.getVoices() || [];
     const zhVoice = voices.find((v) => v.lang && v.lang.toLowerCase().startsWith("zh"));
@@ -196,6 +197,8 @@ async function speakCue(text, force = false, voiceParts = null) {
       const objUrl = URL.createObjectURL(blob);
       state.currentAudioUrl = objUrl;
       const audio = new Audio(objUrl);
+      audio.playbackRate = state.voiceSpeed || 1.0;
+      audio.preservesPitch = true;
       state.currentAudio = audio;
       audio.onended = () => {
         if (state.currentAudioUrl === objUrl) {
@@ -217,7 +220,15 @@ async function speakCue(text, force = false, voiceParts = null) {
 function renderVoiceControls(vs) {
   if (!vs) return;
   state.voiceId = vs.voice_id || "browser";
+  state.voiceSpeed = Number(vs.voice_speed || 1.0);
   state.liveTtsFallback = Boolean(vs.live_tts_fallback);
+
+  const speedSel = document.getElementById("selVoiceSpeed");
+  if (speedSel) {
+    const valStr = String(state.voiceSpeed);
+    const hasOpt = [...speedSel.options].some((o) => Number(o.value) === state.voiceSpeed);
+    speedSel.value = hasOpt ? String(Number(valStr)) : "1";
+  }
 
   const sel = document.getElementById("selVoice");
   if (sel) {
@@ -927,6 +938,17 @@ async function init() {
     const parts = state.snapshot?.evaluation?.voice_parts || null;
     speakCue(cue, true, parts);
     showToast(`已切换声线：${vObj ? vObj.badge + " " + vObj.name : nextVid}`);
+  });
+
+  document.getElementById("selVoiceSpeed").addEventListener("change", async (e) => {
+    const spd = Number(e.target.value) || 1.0;
+    state.voiceSpeed = spd;
+    state.audioUnlocked = true;
+    await updateBackendState({ voice_speed: spd });
+    const ev = state.snapshot?.evaluation || {};
+    const cue = ev.voice_cue || "全自动语音播报已激活";
+    speakCue(cue, true, ev.voice_parts || { action_text: cue });
+    showToast(`语速已调整为 ${spd}x`);
   });
 
   document.getElementById("chkLiveTts").addEventListener("change", (e) => {

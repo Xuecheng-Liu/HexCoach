@@ -58,6 +58,7 @@ class UpdateStateRequest(BaseModel):
     scan_monitor_fallback: bool | None = None
     monitor_index: int | None = None
     voice_id: str | None = None
+    voice_speed: float | None = None
     live_tts_fallback: bool | None = None
 
 
@@ -150,6 +151,7 @@ class AppController:
         self.scan_monitor_fallback: bool = False
         self.monitor_index: int = 1
         self.voice_id: str = self._load_initial_voice_id()
+        self.voice_speed: float = max(0.75, min(1.35, float(self._load_pref("voice_speed", 1.0))))
         self.live_tts_fallback: bool = self._load_pref("live_tts_fallback", False)
 
         self.game_status: dict[str, Any] = {
@@ -183,6 +185,7 @@ class AppController:
             self.user_prefs_path.parent.mkdir(parents=True, exist_ok=True)
             data = self._read_user_prefs()
             data["voice_id"] = self.voice_id
+            data["voice_speed"] = round(float(self.voice_speed), 2)
             data["live_tts_fallback"] = bool(self.live_tts_fallback)
             tmp = self.user_prefs_path.with_name(f".{self.user_prefs_path.name}.part")
             tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -743,13 +746,17 @@ class AppController:
                     "scan_monitor_fallback": self.scan_monitor_fallback,
                     "monitor_index": self.monitor_index,
                     "voice_id": self.voice_id,
+                    "voice_speed": round(float(self.voice_speed), 2),
                     "live_tts_fallback": self.live_tts_fallback,
                 },
-                "voice_status": self.voice_mgr.get_status(
-                    selected_voice_id=self.voice_id,
-                    live_tts_fallback=self.live_tts_fallback,
-                    store=self.store,
-                ),
+                "voice_status": {
+                    **self.voice_mgr.get_status(
+                        selected_voice_id=self.voice_id,
+                        live_tts_fallback=self.live_tts_fallback,
+                        store=self.store,
+                    ),
+                    "voice_speed": round(float(self.voice_speed), 2),
+                },
                 "dataset": {
                     "patch": self.store.latest.get("patch", ""),
                     "seq": self.store.latest.get("seq", 0),
@@ -931,6 +938,9 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             prefs_dirty = False
             if req.voice_id is not None:
                 ctrl.voice_id = ctrl.voice_mgr.get_valid_voice_id(req.voice_id)
+                prefs_dirty = True
+            if req.voice_speed is not None:
+                ctrl.voice_speed = max(0.75, min(1.35, float(req.voice_speed)))
                 prefs_dirty = True
             if req.live_tts_fallback is not None:
                 ctrl.live_tts_fallback = bool(req.live_tts_fallback)

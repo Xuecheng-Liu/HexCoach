@@ -71,7 +71,7 @@ def main() -> None:
                 text = str(body["text"]).strip()
                 out_path = Path(body["out_path"]).resolve()
                 lang = str(body.get("lang") or "ZH").upper()
-                duration_factor = float(body.get("duration_factor") or 0.90)
+                duration_factor = float(body.get("duration_factor") or 1.12)
                 if not text or not Path(ref_audio).is_file():
                     self._send_json(400, {"error": "invalid text or ref_audio"})
                     return
@@ -86,6 +86,8 @@ def main() -> None:
                             lang=lang,
                             output_path=str(tmp),
                             duration_factor=duration_factor,
+                            temperature=0.72,
+                            top_p=0.82,
                             verbose=False,
                         )
                         if not tmp.is_file() or tmp.stat().st_size <= 512:

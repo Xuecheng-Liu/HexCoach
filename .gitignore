@@ -8,8 +8,9 @@ __pycache__/
 # Runtime caches, synced stats & generated voice packs
 data_cache/
 
-# Cloned TTS engine & model checkpoints
+# Cloned TTS engines & model checkpoints
 tts_engine/index-tts/
+tts_engine/gpt-sovits/
 
 # Third-party & user reference audio assets
 voices/refs/*.wav

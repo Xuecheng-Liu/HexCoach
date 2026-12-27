@@ -4,34 +4,55 @@
       "id": "azuma",
       "name": "东雪莲",
       "badge": "🌸",
-      "ref_audio": "refs/azuma.wav",
-      "duration_factor": 0.90,
-      "preview_text": "直接选左卡，返璞归真！",
-      "source_note": "Sucial/seren-azuma-gpt-sovits (Hugging Face)"
+      "engine": "gpt_sovits",
+      "gpt_weights": "tts_engine/gpt-sovits/azuma_weights/azuma-e15.ckpt",
+      "sovits_weights": "tts_engine/gpt-sovits/azuma_weights/azuma_e8_s2928.pth",
+      "ref_audio": "refs/azuma_gsv.wav",
+      "prompt_text": "非常感谢莲能在我困扰的不行的时候又开了次情感电台。我是今年大一新生女孩子。",
+      "prompt_lang": "zh",
+      "speed_factor": 0.94,
+      "duration_factor": 1.12,
+      "preview_text": "别犹豫啦，直接锁左卡，返璞归真！",
+      "source_note": "Sucial/seren-azuma-gpt-sovits (GPT-SoVITS v2Pro 微调权重)",
+      "persona": {
+        "exact_overrides": {
+          "全自动语音播报已激活": "哈喽，莲宝的语音播报，已经准备好啦！",
+          "语音播报已开启": "语音播报已经开启啦，好好听指挥哦！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "别犹豫啦，直接锁\\1"],
+          ["^选(.+)$", "就选\\1吧"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "先把\\1留着保底哦，快去刷\\2吧！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够兜底啦，把\\2也刷掉冲神卡吧！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这三张也太一般啦，把\\1也刷掉搏一搏吧！"]
+        ]
+      }
     },
     {
       "id": "taffy",
       "name": "永雏塔菲",
       "badge": "🐱",
       "ref_audio": "refs/taffy.wav",
-      "duration_factor": 0.88,
-      "preview_text": "关注永雏塔菲谢谢喵！直接选左卡，返璞归真喵！",
-      "source_note": "XzJosh/audiodataset (Taffy_207.wav 干声)",
+      "duration_factor": 1.12,
+      "preview_text": "关注永雏塔菲谢谢喵，直接锁左卡，返璞归真喵！",
+      "source_note": "XzJosh/audiodataset (Taffy_263.wav 干声)",
       "persona": {
         "augment_suffix": "喵！",
-        "phrase_suffix": "喵！",
+        "phrase_suffix": "，谢谢喵！",
         "exact_overrides": {
-          "全自动语音播报已激活": "关注永雏塔菲谢谢喵！全自动语音播报已激活喵！",
+          "全自动语音播报已激活": "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！",
           "语音播报已开启": "塔菲来帮你选海克斯啦，谢谢喵！"
         },
         "prefix_rules": [
-          ["^直接选(.+)$", "雏草姬直接锁\\1"],
-          ["^选(.+)$", "快选\\1"]
+          ["^直接选(.+)$", "关注永雏塔菲谢谢喵，直接锁\\1"],
+          ["^选(.+)$", "快选\\1吧"]
         ],
         "pure_action_rules": [
-          ["^留(.+)保底，先刷(.+)$", "先留\\1保底别动，快去刷\\2喵！"],
-          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够兜底啦，把\\2也刷了冲神卡喵！"],
-          ["^全部偏弱，把(.+)也刷了搏一搏$", "这波全员拉胯啦，把\\1也刷了搏一搏喵！"]
+          ["^留(.+)保底，先刷(.+)$", "先留住\\1保底别动哦，快去刷\\2，谢谢喵！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够兜底啦，把\\2也刷了冲神卡，谢谢喵！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这波全员拉胯啦，把\\1也刷了搏一搏，谢谢喵！"]
         ]
       }
     },
@@ -40,9 +61,96 @@
       "name": "七海Nana7mi",
       "badge": "🦈",
       "ref_audio": "refs/nana7mi.wav",
-      "duration_factor": 0.90,
-      "preview_text": "直接选左卡，返璞归真！",
-      "source_note": "Drelf2018/nana7mi-button (GitHub)"
+      "duration_factor": 1.10,
+      "preview_text": "哇兄弟，直接锁左卡，返璞归真！",
+      "source_note": "XzJosh/audiodataset (Nana7mi_1229.wav 干声)",
+      "persona": {
+        "exact_overrides": {
+          "全自动语音播报已激活": "哈喽兄弟们，七海的语音播报，已经就绪啦！",
+          "语音播报已开启": "七海语音播报开启啦，兄弟们冲！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "哇兄弟，直接锁\\1"],
+          ["^选(.+)$", "选\\1吧兄弟"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "兄弟，先留住\\1保底，把\\2刷了冲上限！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "兄弟，\\1已经够兜底了，把\\2也刷掉冲神卡！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这波太臭了兄弟，把\\1也刷掉搏一搏吧！"]
+        ]
+      }
+    },
+    {
+      "id": "hazel",
+      "name": "灰泽满",
+      "badge": "🩶",
+      "ref_audio": "refs/hazel.wav",
+      "duration_factor": 1.12,
+      "preview_text": "这还用想吗，直接锁左卡，返璞归真！",
+      "source_note": "543nopanda/hzm-desktop-pet (hazel_ref.wav)",
+      "persona": {
+        "exact_overrides": {
+          "全自动语音播报已激活": "哈喽，灰泽满的语音播报，已经准备好啦！",
+          "语音播报已开启": "行吧，灰宝来帮你选海克斯咯！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "这还用想吗，直接锁\\1"],
+          ["^选(.+)$", "就选\\1吧"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "先留住\\1保底别手抖，快去刷\\2吧！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够兜底了，把\\2也刷了冲神卡吧！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这三张也太抽象了吧，把\\1也刷了搏一搏！"]
+        ]
+      }
+    },
+    {
+      "id": "azusa",
+      "name": "阿梓",
+      "badge": "🎀",
+      "ref_audio": "refs/azusa.wav",
+      "duration_factor": 1.12,
+      "preview_text": "哇好强呀，直接锁左卡，返璞归真！",
+      "source_note": "XzJosh/audiodataset (Azusa_248.wav 干声)",
+      "persona": {
+        "exact_overrides": {
+          "全自动语音播报已激活": "哈喽家人们，阿梓的语音播报，已经准备好啦！",
+          "语音播报已开启": "阿梓来帮你选海克斯咯，加油加油！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "哇好强呀，直接锁\\1"],
+          ["^选(.+)$", "就选\\1吧"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "先把\\1留着保底哦，快去刷\\2试试看！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经很稳啦，把\\2也刷掉冲神卡吧！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这波不太行呀，把\\1也刷掉搏一搏吧！"]
+        ]
+      }
+    },
+    {
+      "id": "nailv",
+      "name": "奶绿",
+      "badge": "🍵",
+      "ref_audio": "refs/nailv.wav",
+      "duration_factor": 1.12,
+      "preview_text": "这张超厉害的，直接锁左卡，返璞归真！",
+      "source_note": "XzJosh/audiodataset (nailv2_166.wav 干声)",
+      "persona": {
+        "exact_overrides": {
+          "全自动语音播报已激活": "哈喽，奶绿的语音播报，已经准备好啦！",
+          "语音播报已开启": "奶绿来陪你选海克斯啦，嗯呢！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "这张超厉害的，直接锁\\1"],
+          ["^选(.+)$", "就选\\1吧"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "先把\\1留着保底哦，去刷\\2看看吧！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够稳啦，把\\2也刷掉冲神卡吧！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这三张都有点弱呀，把\\1也刷掉搏一搏吧！"]
+        ]
+      }
     }
   ]
 }

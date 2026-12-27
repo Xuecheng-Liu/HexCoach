@@ -402,10 +402,10 @@ def test_voice_manager_registry_and_wav_stitching(store: DataStore, tmp_path) ->
     stitched = vm.resolve_audio("taffy", action_text=act_text, augment_id="1004", augment_name="返璞归真", allow_live=False)
     assert stitched is not None and stitched[:4] == b"RIFF"
     with wave.open(io.BytesIO(stitched), "rb") as w:
-        assert w.getframerate() == 24000
+        assert w.getframerate() == 22050
         assert w.getnchannels() == 1
         dur = w.getnframes() / float(w.getframerate())
-        assert dur >= 0.55
+        assert dur >= 0.65
 
     # Missing clip returns None when allow_live=False
     assert vm.resolve_audio("taffy", action_text="不存在的指令", allow_live=False) is None
@@ -428,28 +428,44 @@ def test_voice_manager_registry_and_wav_stitching(store: DataStore, tmp_path) ->
     r_miss = client.get("/api/voice/audio", params={"voice_id": "taffy", "text": "未缓存测试", "allow_live": "false"})
     assert r_miss.status_code == 204
 
-    r_upd = client.post("/api/state", json={"voice_id": "taffy", "live_tts_fallback": True}).json()
+    r_upd = client.post("/api/state", json={"voice_id": "taffy", "voice_speed": 0.95, "live_tts_fallback": True}).json()
     assert r_upd["settings"]["voice_id"] == "taffy"
+    assert r_upd["settings"]["voice_speed"] == 0.95
+    assert r_upd["voice_status"]["voice_speed"] == 0.95
     assert r_upd["settings"]["live_tts_fallback"] is True
     saved = json.loads((tmp_path / "user_prefs.json").read_text(encoding="utf-8"))
     assert saved["voice_id"] == "taffy"
+    assert saved["voice_speed"] == 0.95
     assert saved["live_tts_fallback"] is True
 
 
 def test_taffy_persona_styling(store: DataStore) -> None:
     vm = VoiceManager()
-    assert vm.style_full_cue("taffy", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "雏草姬直接锁左卡，返璞归真喵！"
-    assert vm.style_full_cue("taffy", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "先留中卡保底别动，快去刷左卡和右卡喵！"
-    assert vm.style_full_cue("taffy", "全自动语音播报已激活") == "关注永雏塔菲谢谢喵！全自动语音播报已激活喵！"
-    assert vm.style_full_cue("taffy", "全部偏弱，把右卡也刷了搏一搏", action_text="全部偏弱，把右卡也刷了搏一搏") == "这波全员拉胯啦，把右卡也刷了搏一搏喵！"
+    # Taffy (谢谢喵 + 喵！)
+    assert vm.style_full_cue("taffy", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "关注永雏塔菲谢谢喵，直接锁左卡，返璞归真喵！"
+    assert vm.style_full_cue("taffy", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "先留住中卡保底别动哦，快去刷左卡和右卡，谢谢喵！"
+    assert vm.style_full_cue("taffy", "全自动语音播报已激活") == "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！"
+    assert vm.style_full_cue("taffy", "全部偏弱，把右卡也刷了搏一搏", action_text="全部偏弱，把右卡也刷了搏一搏") == "这波全员拉胯啦，把右卡也刷了搏一搏，谢谢喵！"
 
-    # Non-persona voices stay unmodified
-    assert vm.style_full_cue("azuma", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "直接选左卡，返璞归真"
-    assert vm.style_full_cue("nana7mi", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "留中卡保底，先刷左卡和右卡"
+    # Azuma, Nana7mi, Hazel, Azusa & Nailv expressive natural personas
+    assert vm.style_full_cue("azuma", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "别犹豫啦，直接锁左卡，返璞归真"
+    assert vm.style_full_cue("azuma", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "先把中卡留着保底哦，快去刷左卡和右卡吧！"
+    assert vm.style_full_cue("nana7mi", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "哇兄弟，直接锁左卡，返璞归真"
+    assert vm.style_full_cue("nana7mi", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "兄弟，先留住中卡保底，把左卡和右卡刷了冲上限！"
+    assert vm.style_full_cue("hazel", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "这还用想吗，直接锁左卡，返璞归真"
+    assert vm.style_full_cue("hazel", "全部偏弱，把右卡也刷了搏一搏", action_text="全部偏弱，把右卡也刷了搏一搏") == "这三张也太抽象了吧，把右卡也刷了搏一搏！"
+    assert vm.style_full_cue("azusa", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "哇好强呀，直接锁左卡，返璞归真"
+    assert vm.style_full_cue("azusa", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "先把中卡留着保底哦，快去刷左卡和右卡试试看！"
+    assert vm.style_full_cue("nailv", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "这张超厉害的，直接锁左卡，返璞归真"
+    assert vm.style_full_cue("nailv", "语音播报已开启") == "奶绿来陪你选海克斯啦，嗯呢！"
+
+    listed_by_id = {v["id"]: v for v in vm.list_voices(store=store)}
+    assert {"azuma", "taffy", "nana7mi", "hazel", "azusa", "nailv"}.issubset(listed_by_id.keys())
+    assert listed_by_id["azuma"]["engine"] == "gpt_sovits"
 
     manifest = vm.build_manifest("taffy", store, "zh_MY", mode="core")
     texts = {m["text"] for m in manifest}
-    assert "雏草姬直接锁左卡" in texts
-    assert "先留左卡保底别动，快去刷中卡和右卡喵！" in texts
+    assert "关注永雏塔菲谢谢喵，直接锁左卡" in texts
+    assert "先留住左卡保底别动哦，快去刷中卡和右卡，谢谢喵！" in texts
     assert "返璞归真喵！" in texts
-    assert "关注永雏塔菲谢谢喵！全自动语音播报已激活喵！" in texts
+    assert "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！" in texts

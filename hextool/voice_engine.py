@@ -40,7 +40,7 @@ DEFAULT_VOICES_DIR = ROOT_DIR / "voices"
 DEFAULT_PACKS_DIR = ROOT_DIR / "data_cache" / "voice_packs"
 DEFAULT_TTS_DIR = ROOT_DIR / "tts_engine"
 CUSTOM_AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".flac", ".ogg", ".opus", ".aac"}
-TARGET_SR = 24000
+TARGET_SR = 22050  # Native IndexTTS-2.5 BigVGAN output rate (zero resampling artifacts!)
 LIVE_WORKER_URL = "http://127.0.0.1:8766"
 
 
@@ -119,11 +119,11 @@ def _read_wav_mono_f32(path: Path, target_sr: int = TARGET_SR) -> np.ndarray | N
         return None
 
 
-def stitch_wavs(wav_paths: list[Path], pause_ms: int = 95, target_sr: int = TARGET_SR) -> bytes | None:
-    """Concatenate 1+ WAV clips with loudness matching, smooth fade edges, and crisp silence gap."""
+def stitch_wavs(wav_paths: list[Path], pause_ms: int = 170, target_sr: int = TARGET_SR) -> bytes | None:
+    """Concatenate 1+ WAV clips with gentle loudness matching, smooth fade edges, and natural comma gap."""
     segments: list[np.ndarray] = []
-    target_rms = 0.14
-    fade_len = min(int(target_sr * 0.008), 200)
+    target_rms = 0.13
+    fade_len = min(int(target_sr * 0.010), 220)
 
     for p in wav_paths:
         arr = _read_wav_mono_f32(p, target_sr=target_sr)
@@ -131,7 +131,7 @@ def stitch_wavs(wav_paths: list[Path], pause_ms: int = 95, target_sr: int = TARG
             return None
         rms = float(np.sqrt(np.mean(arr * arr))) if arr.size > 0 else 0.0
         if rms > 0.005:
-            gain = min(2.4, max(0.35, target_rms / rms))
+            gain = min(1.40, max(0.70, target_rms / rms))
             arr = arr * gain
         peak = float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
         if peak > 0.94:
@@ -177,7 +177,10 @@ class VoiceManager:
         self.packs_dir = Path(packs_dir)
         self.tts_dir = Path(tts_dir)
         self.indextts_dir = self.tts_dir / "index-tts"
+        self.gsv_dir = self.tts_dir / "gpt-sovits"
+        self.gsv_python = self.gsv_dir / ".venv" / "Scripts" / "python.exe"
         self.build_script = self.tts_dir / "build_pack.py"
+        self.build_gsv_script = self.tts_dir / "build_pack_gsv.py"
         self.live_script = self.tts_dir / "live_server.py"
         self.uv_exe = ROOT_DIR / ".venv" / "Scripts" / "uv.exe"
 
@@ -208,6 +211,10 @@ class VoiceManager:
             and self.uv_exe.is_file()
         )
 
+    def is_gsv_installed(self) -> bool:
+        """Return True when isolated GPT-SoVITS v2Pro Python venv & pack builder script exist."""
+        return self.gsv_python.is_file() and self.build_gsv_script.is_file()
+
     def _load_registered_voices(self) -> dict[str, dict[str, Any]]:
         voices: dict[str, dict[str, Any]] = {}
         reg_path = self.voices_dir / "registry.json"
@@ -220,13 +227,22 @@ class VoiceManager:
                         continue
                     rel_ref = str(item.get("ref_audio") or "")
                     ref_path = (self.voices_dir / rel_ref).resolve() if rel_ref else Path("")
+                    eng = str(item.get("engine") or "index_tts").strip().lower()
+                    gpt_rel = str(item.get("gpt_weights") or "")
+                    sovits_rel = str(item.get("sovits_weights") or "")
                     voices[vid] = {
                         "id": vid,
                         "name": str(item.get("name") or vid),
                         "badge": str(item.get("badge") or "🎙️"),
+                        "engine": eng,
+                        "gpt_weights": str((ROOT_DIR / gpt_rel).resolve()) if gpt_rel else "",
+                        "sovits_weights": str((ROOT_DIR / sovits_rel).resolve()) if sovits_rel else "",
+                        "prompt_text": str(item.get("prompt_text") or ""),
+                        "prompt_lang": str(item.get("prompt_lang") or "zh"),
+                        "speed_factor": float(item.get("speed_factor") or 0.94),
                         "ref_audio": str(ref_path),
                         "ref_exists": ref_path.is_file(),
-                        "duration_factor": float(item.get("duration_factor") or 0.90),
+                        "duration_factor": float(item.get("duration_factor") or 1.12),
                         "preview_text": str(item.get("preview_text") or "直接选左卡，返璞归真！"),
                         "persona": item.get("persona") if isinstance(item.get("persona"), dict) else {},
                         "is_custom": False,
@@ -256,9 +272,15 @@ class VoiceManager:
                     "id": vid,
                     "name": f.stem,
                     "badge": "🎤",
+                    "engine": "index_tts",
+                    "gpt_weights": "",
+                    "sovits_weights": "",
+                    "prompt_text": "",
+                    "prompt_lang": "zh",
+                    "speed_factor": 0.94,
                     "ref_audio": str(ref_path),
                     "ref_exists": ref_path.is_file(),
-                    "duration_factor": 0.90,
+                    "duration_factor": 1.12,
                     "preview_text": "直接选左卡，返璞归真！",
                     "persona": {},
                     "is_custom": True,
@@ -328,6 +350,7 @@ class VoiceManager:
                 "id": vid,
                 "name": info["name"],
                 "badge": info["badge"],
+                "engine": info.get("engine", "index_tts"),
                 "ref_exists": info["ref_exists"],
                 "is_custom": info["is_custom"],
                 "source_note": info["source_note"],
@@ -522,7 +545,7 @@ class VoiceManager:
                     "text": text,
                     "out_path": str(out_path.resolve()),
                     "lang": "ZH",
-                    "duration_factor": voice_info.get("duration_factor", 0.90),
+                    "duration_factor": voice_info.get("duration_factor", 1.12),
                 },
                 timeout=45.0,
             )
@@ -564,7 +587,7 @@ class VoiceManager:
             if clean_aug_id:
                 aug_wav = pdir / "augments" / f"{clean_aug_id}.wav"
                 if act_wav.is_file() and aug_wav.is_file():
-                    return stitch_wavs([act_wav, aug_wav], pause_ms=95)
+                    return stitch_wavs([act_wav, aug_wav], pause_ms=170)
             else:
                 if act_wav.is_file() and act_wav.stat().st_size > 1024:
                     return stitch_wavs([act_wav], pause_ms=0)
@@ -575,8 +598,8 @@ class VoiceManager:
             if act_wav.is_file() and act_wav.stat().st_size > 1024:
                 return act_wav.read_bytes()
 
-        # 4. Optional on-demand RTX 4070 synthesis (auto-caches permanently!)
-        if not allow_live:
+        # 4. Optional on-demand RTX 4070 synthesis (IndexTTS-2.5 voices only; GPT-SoVITS uses full offline pack)
+        if not allow_live or vinfo.get("engine") == "gpt_sovits":
             return None
 
         if clean_action and clean_aug_id and clean_aug_name:
@@ -587,7 +610,7 @@ class VoiceManager:
             ok_act = act_wav.is_file() or self._synthesize_live(vinfo, styled_act, act_wav)
             ok_aug = aug_wav.is_file() or self._synthesize_live(vinfo, styled_aug, aug_wav)
             if ok_act and ok_aug:
-                return stitch_wavs([act_wav, aug_wav], pause_ms=95)
+                return stitch_wavs([act_wav, aug_wav], pause_ms=170)
 
         target_text = clean_text or (f"{clean_action}，{clean_aug_name}".strip("，") if clean_action else "")
         if target_text:
@@ -691,12 +714,16 @@ class VoiceManager:
         client_locale: str = "zh_MY",
         mode: str = "full",
     ) -> dict[str, Any]:
-        if not self.is_engine_installed():
-            raise RuntimeError("IndexTTS-2.5 引擎尚未安装或模型权重缺失")
         voices = self._load_registered_voices()
         if voice_id not in voices:
             raise ValueError(f"Unknown voice_id: {voice_id}")
         vinfo = voices[voice_id]
+        engine = str(vinfo.get("engine") or "index_tts")
+        if engine == "gpt_sovits":
+            if not self.is_gsv_installed():
+                raise RuntimeError("GPT-SoVITS v2Pro 引擎尚未安装")
+        elif not self.is_engine_installed():
+            raise RuntimeError("IndexTTS-2.5 引擎尚未安装或模型权重缺失")
         if not vinfo.get("ref_exists"):
             raise RuntimeError(f"参考干声文件不存在: {vinfo.get('ref_audio')}")
 
@@ -715,25 +742,51 @@ class VoiceManager:
             env.pop("VIRTUAL_ENV", None)
             log_path = pdir / "build.log"
             log_fh = open(log_path, "w", encoding="utf-8")
-            cmd = [
-                str(self.uv_exe),
-                "run",
-                "python",
-                str(self.build_script),
-                "--manifest",
-                str(manifest_path.resolve()),
-                "--ref",
-                str(Path(vinfo["ref_audio"]).resolve()),
-                "--progress",
-                str(progress_path.resolve()),
-                "--duration-factor",
-                str(vinfo.get("duration_factor", 0.90)),
-                "--voice-id",
-                voice_id,
-            ]
+            if engine == "gpt_sovits":
+                cmd = [
+                    str(self.gsv_python),
+                    str(self.build_gsv_script),
+                    "--manifest",
+                    str(manifest_path.resolve()),
+                    "--ref",
+                    str(Path(vinfo["ref_audio"]).resolve()),
+                    "--prompt-text",
+                    str(vinfo.get("prompt_text") or ""),
+                    "--prompt-lang",
+                    str(vinfo.get("prompt_lang") or "zh"),
+                    "--gpt-weights",
+                    str(vinfo["gpt_weights"]),
+                    "--sovits-weights",
+                    str(vinfo["sovits_weights"]),
+                    "--progress",
+                    str(progress_path.resolve()),
+                    "--speed-factor",
+                    str(vinfo.get("speed_factor", 0.94)),
+                    "--voice-id",
+                    voice_id,
+                ]
+                proc_cwd = str(self.gsv_dir)
+            else:
+                cmd = [
+                    str(self.uv_exe),
+                    "run",
+                    "python",
+                    str(self.build_script),
+                    "--manifest",
+                    str(manifest_path.resolve()),
+                    "--ref",
+                    str(Path(vinfo["ref_audio"]).resolve()),
+                    "--progress",
+                    str(progress_path.resolve()),
+                    "--duration-factor",
+                    str(vinfo.get("duration_factor", 1.12)),
+                    "--voice-id",
+                    voice_id,
+                ]
+                proc_cwd = str(self.indextts_dir)
             self._build_proc = subprocess.Popen(
                 cmd,
-                cwd=str(self.indextts_dir),
+                cwd=proc_cwd,
                 env=env,
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,

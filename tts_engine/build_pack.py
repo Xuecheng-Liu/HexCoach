@@ -37,8 +37,13 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _trim_silence_wav(wav_path: Path, keep_pad_ms: int = 45, thresh_ratio: float = 0.015) -> None:
-    """Gently trim dead leading/trailing silence so stitched game callouts feel snappy."""
+def _trim_silence_wav(
+    wav_path: Path,
+    keep_head_ms: int = 30,
+    keep_tail_ms: int = 140,
+    thresh_ratio: float = 0.007,
+) -> None:
+    """Gently trim dead silence while preserving soft breathy tails + smooth 15ms cosine fade-out."""
     try:
         with wave.open(str(wav_path), "rb") as w:
             ch = w.getnchannels()
@@ -57,22 +62,34 @@ def _trim_silence_wav(wav_path: Path, keep_pad_ms: int = 45, thresh_ratio: float
         peak = float(mono.max())
         if peak < 120:
             return
-        thresh = max(120.0, peak * thresh_ratio)
+        thresh = max(80.0, peak * thresh_ratio)
         active = np.flatnonzero(mono >= thresh)
         if active.size == 0:
             return
-        pad = int(sr * keep_pad_ms / 1000.0)
-        start = max(0, int(active[0]) - pad)
-        end = min(mono.size, int(active[-1]) + pad + 1)
-        if start == 0 and end >= mono.size:
-            return
-        trimmed = samples.reshape(-1, ch)[start:end].reshape(-1) if ch > 1 else samples[start:end]
+        head_pad = int(sr * keep_head_ms / 1000.0)
+        tail_pad = int(sr * keep_tail_ms / 1000.0)
+        start = max(0, int(active[0]) - head_pad)
+        end = min(mono.size, int(active[-1]) + tail_pad + 1)
+        if ch > 1:
+            trimmed = samples.reshape(-1, ch)[start:end].astype(np.float32)
+            fade_n = min(int(sr * 0.015), trimmed.shape[0] // 2)
+            if fade_n > 2:
+                fade = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n, dtype=np.float32)))
+                trimmed[-fade_n:, :] *= fade[:, None]
+            out_pcm = np.clip(trimmed, -32767.0, 32767.0).astype(np.int16).reshape(-1)
+        else:
+            trimmed = samples[start:end].astype(np.float32)
+            fade_n = min(int(sr * 0.015), trimmed.size // 2)
+            if fade_n > 2:
+                fade = 0.5 * (1.0 + np.cos(np.linspace(0.0, np.pi, fade_n, dtype=np.float32)))
+                trimmed[-fade_n:] *= fade
+            out_pcm = np.clip(trimmed, -32767.0, 32767.0).astype(np.int16)
         tmp = wav_path.with_name(f".{wav_path.name}.trim.part")
         with wave.open(str(tmp), "wb") as w:
             w.setnchannels(ch)
             w.setsampwidth(sw)
             w.setframerate(sr)
-            w.writeframes(trimmed.tobytes())
+            w.writeframes(out_pcm.tobytes())
         tmp.replace(wav_path)
     except Exception:
         pass
@@ -84,7 +101,7 @@ def main() -> None:
     parser.add_argument("--ref", required=True, help="Path to normalized reference WAV")
     parser.add_argument("--progress", required=True, help="Path to progress status JSON")
     parser.add_argument("--model-dir", default="checkpoints", help="IndexTTS-2.5 checkpoints dir")
-    parser.add_argument("--duration-factor", type=float, default=0.90, help="Speech speed duration factor (<1 faster)")
+    parser.add_argument("--duration-factor", type=float, default=1.12, help="Speech speed duration factor (>1 slower & clearer)")
     parser.add_argument("--voice-id", default="", help="Voice identifier for logging")
     args = parser.parse_args()
 
@@ -163,6 +180,8 @@ def main() -> None:
                     lang=lang,
                     output_path=str(tmp_out),
                     duration_factor=float(args.duration_factor),
+                    temperature=0.72,
+                    top_p=0.82,
                     verbose=False,
                 )
                 if not tmp_out.is_file() or tmp_out.stat().st_size <= 512:
