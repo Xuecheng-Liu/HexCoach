@@ -42,3 +42,9 @@
 - 海克斯大乱斗对局胜率与核心三件套统计数据：[czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)（CC BY-NC 4.0，仅供个人非商业使用）
 - 多语种海克斯 ID 映射参考：[czgreat/aramhex](https://github.com/czgreat/aramhex)（MIT）
 - 英雄基础属性、定位与 CDN 头像图标：Riot Data Dragon & CommunityDragon
+
+## 开源协议
+
+- 本项目源代码采用 **[MIT License](./LICENSE)** 开源。
+- 运行时自动拉取的统计数据来自 [czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)，遵循其 **CC BY-NC 4.0** 协议（仅供个人非商业使用）。
+- 可选的本地 TTS 引擎、模型权重与第三方参考干声各自遵循其原始许可与版权归属，仅限个人学习与非商业娱乐使用。
