@@ -1,16 +1,17 @@
-# HexCoach · 美服海克斯大乱斗（ARAM: Mayhem）全自动副屏战术台
+# HexCoach · 美服海克斯大乱斗（ARAM: Mayhem）全自动战术助手
 
 [English](./README.md) | **简体中文**
 
-专为 **双显示器 + 海克斯大乱斗（ARAM: Mayhem）** 定制的本地全自动选牌、单卡重随（Reroll）与阵容克制决策工具。原生兼容 **美服海外简中（`zh_MY`）、繁中（`zh_TW`）、国服简中（`zh_CN`）与英文（`en_US`）** 客户端。
+专为 **海克斯大乱斗（ARAM: Mayhem）** 定制的本地全自动选牌、单卡重随（Reroll）与阵容克制决策工具，支持 **单显示器（零切屏语音播报 / 手机平板副屏）** 与 **双显示器** 两种用法。原生兼容 **美服海外简中（`zh_MY`）、繁中（`zh_TW`）、国服简中（`zh_CN`）与英文（`en_US`）** 客户端。
 
 📖 **详细图文操作说明与常见问题请查阅：[使用指南.md](./使用指南.md)**｜**单屏透明 Overlay 方案规划：[docs/overlay-plan.md](./docs/overlay-plan.md)**
 
 ## 核心特性
 
-1. **双屏全自动 + 语音播报（零切屏、零干扰）**：
-   - 主屏 **无边框（Borderless）** 安心打游戏（纯只读截图 + 官方本地接口，零注入、零内存读取、不掉帧）。
-   - 弹出三选一或单卡重随时，副屏实时刷新评级，**耳机直接语音播报**该锁哪张、先免费刷哪张。
+1. **单屏 / 双屏全自动 + 语音播报（零切屏、零干扰）**：
+   - 游戏设为 **无边框（Borderless）** 安心对局（纯只读截图 + 官方本地接口，零注入、零内存读取、不掉帧）。
+   - **双屏用法**：副屏实时展示评级与克制面板，耳机同步语音播报。
+   - **单屏用法**：激活语音后把浏览器留在后台（不要关闭），选海克斯时**无需切屏**，直接听耳机指令锁卡/刷牌；也可通过 `--host 0.0.0.0 --no-browser` 启动，在同一 Wi-Fi 下用手机或平板打开网页查看胜率面板。
 2. **自动同步双方 10 人阵容 & 选人替补席推荐**：
    - 选人阶段通过本地 LCU 接口读取当前阵容与替补席（Bench），按单英雄胜率 + 阵容缺口（补前排 / 补 AD·AP 平衡）自动排序。
    - 对局中通过 Riot 官方本地只读接口 `127.0.0.1:2999` 自动同步我方 5 人与敌方 5 人英雄，实时生成克制诊断标签。
@@ -30,19 +31,22 @@
 ## 一键启动
 
 1. 将游戏内视频模式设为 **无边框（Borderless）**。
-2. *（可选）* 从 [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) 下载预生成的语音包与离线数据，解压到仓库根目录：
+2. *（可选）* 从 [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) 下载预生成的语音包与离线数据，解压到仓库根目录（**0 显存占用，无需独立显卡或安装本地 TTS 模型**即可播放 VTuber 语音）：
    ```powershell
    Expand-Archive .\hexcoach-voice-packs.zip -DestinationPath . -Force
    Expand-Archive .\hexcoach-data-cache.zip -DestinationPath . -Force
    ```
 3. 双击运行 **`start.bat`**（或在终端执行 `.\.venv\Scripts\python.exe -m hextool`）。
-4. 将自动打开的 `http://127.0.0.1:8765` 拖到 **副屏**，点击一次右上角 **`🔊 试听/激活语音`** 即可开始游戏。
+4. 打开 `http://127.0.0.1:8765`，点击一次右上角 **`🔊 试听/激活语音`** 即可开始游戏：
+   - **双屏用户**：将网页拖到副屏查看实时面板。
+   - **单屏用户**：将网页留在后台（别关掉），直接听耳机播报操作，全程无需切屏。
 
-数据日常会自动在后台增量热更新；如需命令行单独触发检查或强制重下：
+数据日常会自动在后台增量热更新，常用命令行参数：
 
 ```powershell
-.\.venv\Scripts\python.exe -m hextool --sync-only   # 极速增量检查更新后退出
-.\.venv\Scripts\python.exe -m hextool --sync        # 强制全量重下并启动
+.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser  # 允许同一局域网下的手机/平板作为副屏访问
+.\.venv\Scripts\python.exe -m hextool --sync-only                  # 极速增量检查更新后退出
+.\.venv\Scripts\python.exe -m hextool --sync                       # 强制全量重下并启动
 ```
 
 ## 数据来源与致谢

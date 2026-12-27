@@ -1,16 +1,17 @@
-# HexCoach · Automated Dual-Monitor Assistant for ARAM: Mayhem
+# HexCoach · Automated Tactical Assistant for ARAM: Mayhem
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A local, zero-touch augment pick, per-slot reroll EV, and team-comp counter assistant built for **dual-monitor League of Legends ARAM: Mayhem** (Queue `2400`). Natively supports **`en_US`**, **`zh_MY`** (NA/overseas Simplified Chinese), **`zh_TW`**, and **`zh_CN`** clients.
+A local, zero-touch augment pick, per-slot reroll EV, and team-comp counter assistant built for **single-monitor and dual-monitor League of Legends ARAM: Mayhem** (Queue `2400`) setups. Natively supports **`en_US`**, **`zh_MY`** (NA/overseas Simplified Chinese), **`zh_TW`**, and **`zh_CN`** clients.
 
 📖 **Detailed User Guide (Chinese): [使用指南.md](./使用指南.md)** | **Single-Monitor Transparent Overlay Roadmap: [docs/overlay-plan.md](./docs/overlay-plan.md)**
 
 ## Key Features
 
-1. **Zero-Touch Dual-Monitor + Voice Callouts**:
-   - Play safely on your primary monitor in **Borderless** mode (read-only screen capture + official local APIs; zero DLL injection, zero memory reading, zero frame drops).
-   - Whenever 3 augment choices or a reroll appear, the secondary dashboard updates live and **voice callouts tell you straight in your headset** which card to lock and which slots to reroll first.
+1. **Zero-Touch Voice Callouts (Single- & Dual-Monitor Ready)**:
+   - Play safely in **Borderless** mode (read-only screen capture + official local APIs; zero DLL injection, zero memory reading, zero frame drops).
+   - **Dual monitor**: keep the live dashboard on Monitor #2 while getting simultaneous voice callouts in your headset.
+   - **Single monitor**: keep the browser tab open in the background after unlocking audio — no Alt-Tab needed in-game; just follow the voice callouts telling you which card to lock and which slots to reroll first. You can also launch with `--host 0.0.0.0 --no-browser` to use a phone or tablet on the same LAN as a companion screen.
 2. **Live 10-Player Comp Sync & Champ Select Bench Ranking**:
    - During champ select, reads your lobby and bench via the local LCU API and ranks bench champions by win rate plus team-comp needs (frontline, AD/AP balance, etc.).
    - In game, automatically syncs both 5-player teams via Riot's official read-only Live Client Data API (`127.0.0.1:2999`) to generate real-time counter diagnostics.
@@ -30,19 +31,22 @@ A local, zero-touch augment pick, per-slot reroll EV, and team-comp counter assi
 ## Quick Start
 
 1. Set League of Legends display mode to **Borderless**.
-2. *(Optional)* Download the pre-built voice packs and offline data bundle from [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) and extract into the repository root:
+2. *(Optional)* Download the pre-built voice packs and offline data bundle from [GitHub Releases](https://github.com/Xuecheng-Liu/HexCoach/releases) and extract into the repository root (gives zero-GPU VTuber voice playback without needing an RTX GPU or installing local TTS models):
    ```powershell
    Expand-Archive .\hexcoach-voice-packs.zip -DestinationPath . -Force
    Expand-Archive .\hexcoach-data-cache.zip -DestinationPath . -Force
    ```
 3. Double-click **`start.bat`** (or run `.\.venv\Scripts\python.exe -m hextool`).
-4. Drag `http://127.0.0.1:8765` onto your **secondary monitor** and click the audio preview/activate button once to unlock browser playback.
+4. Open `http://127.0.0.1:8765`, click the audio preview/activate button once to unlock browser playback, then:
+   - **Dual monitor**: drag the browser window onto Monitor #2.
+   - **Single monitor**: leave the tab open in the background (don't close it) and play with voice callouts — no Alt-Tab required.
 
-Stats sync incrementally in the background during normal use. To trigger a manual check or forced redownload from the CLI:
+Stats sync incrementally in the background during normal use. Useful CLI options:
 
 ```powershell
-.\.venv\Scripts\python.exe -m hextool --sync-only   # Fast incremental check and exit
-.\.venv\Scripts\python.exe -m hextool --sync        # Force full redownload and launch
+.\.venv\Scripts\python.exe -m hextool --host 0.0.0.0 --no-browser  # Allow a phone/tablet on the same LAN as a companion screen
+.\.venv\Scripts\python.exe -m hextool --sync-only                  # Fast incremental check and exit
+.\.venv\Scripts\python.exe -m hextool --sync                       # Force full redownload and launch
 ```
 
 ## Data Sources & Acknowledgments
