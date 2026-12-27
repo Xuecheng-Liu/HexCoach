@@ -1,0 +1,27 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Runtime caches, synced stats & generated voice packs
+data_cache/
+
+# Cloned TTS engine & model checkpoints
+tts_engine/index-tts/
+
+# Third-party & user reference audio assets
+voices/refs/*.wav
+voices/refs/*.mp3
+voices/refs/*.m4a
+voices/refs/*.flac
+voices/refs/*.ogg
+voices/custom/*
+!voices/custom/README.txt
+
+# Logs & OS temporary files
+*.log
+*.part
+.DS_Store
+Thumbs.db

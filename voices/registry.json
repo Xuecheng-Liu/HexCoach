@@ -1,0 +1,48 @@
+{
+  "voices": [
+    {
+      "id": "azuma",
+      "name": "东雪莲",
+      "badge": "🌸",
+      "ref_audio": "refs/azuma.wav",
+      "duration_factor": 0.90,
+      "preview_text": "直接选左卡，返璞归真！",
+      "source_note": "Sucial/seren-azuma-gpt-sovits (Hugging Face)"
+    },
+    {
+      "id": "taffy",
+      "name": "永雏塔菲",
+      "badge": "🐱",
+      "ref_audio": "refs/taffy.wav",
+      "duration_factor": 0.88,
+      "preview_text": "关注永雏塔菲谢谢喵！直接选左卡，返璞归真喵！",
+      "source_note": "XzJosh/audiodataset (Taffy_207.wav 干声)",
+      "persona": {
+        "augment_suffix": "喵！",
+        "phrase_suffix": "喵！",
+        "exact_overrides": {
+          "全自动语音播报已激活": "关注永雏塔菲谢谢喵！全自动语音播报已激活喵！",
+          "语音播报已开启": "塔菲来帮你选海克斯啦，谢谢喵！"
+        },
+        "prefix_rules": [
+          ["^直接选(.+)$", "雏草姬直接锁\\1"],
+          ["^选(.+)$", "快选\\1"]
+        ],
+        "pure_action_rules": [
+          ["^留(.+)保底，先刷(.+)$", "先留\\1保底别动，快去刷\\2喵！"],
+          ["^(.+)已够兜底，把(.+)也刷了冲神卡$", "\\1已经够兜底啦，把\\2也刷了冲神卡喵！"],
+          ["^全部偏弱，把(.+)也刷了搏一搏$", "这波全员拉胯啦，把\\1也刷了搏一搏喵！"]
+        ]
+      }
+    },
+    {
+      "id": "nana7mi",
+      "name": "七海Nana7mi",
+      "badge": "🦈",
+      "ref_audio": "refs/nana7mi.wav",
+      "duration_factor": 0.90,
+      "preview_text": "直接选左卡，返璞归真！",
+      "source_note": "Drelf2018/nana7mi-button (GitHub)"
+    }
+  ]
+}

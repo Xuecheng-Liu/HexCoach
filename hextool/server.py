@@ -1,0 +1,1097 @@
+"""FastAPI backend for HexCoach Second-Monitor Fully Automated Dashboard."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from collections import deque
+import json
+import logging
+import math
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import mss
+from fastapi import Body, FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .data_store import DataStore
+from .recommender import evaluate_choices, rank_bench_heroes
+from .riot_live import RiotLiveConnector
+from .vision_watcher import (
+    AugmentNameMatcher,
+    AugmentVisionDetector,
+    get_cursor_rel_in_rect,
+    get_league_game_rect,
+    hit_test_card_slot,
+)
+from .voice_engine import VoiceManager
+
+log = logging.getLogger(__name__)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+STARTUP_CHECK_AGE_SEC = 1800.0
+NORMAL_AUTO_SYNC_INTERVAL_SEC = 6 * 3600.0
+PATCH_GAP_AUTO_SYNC_INTERVAL_SEC = 3600.0
+BUSY_GAME_PHASES = frozenset({"InGame", "InProgress", "GameStart", "Reconnect"})
+
+
+class UpdateStateRequest(BaseModel):
+    my_hero_id: str | None = None
+    ally_ids: list[str] | None = None
+    enemy_ids: list[str] | None = None
+    choice_augment_ids: list[str] | None = None
+    picked_augment_ids: list[str] | None = None
+    rerolls_left: int | None = None
+    slot_rerolled: list[bool] | None = None
+    band: str | None = None
+    client_locale: str | None = None
+    auto_sync_game: bool | None = None
+    auto_ocr: bool | None = None
+    auto_record_pick: bool | None = None
+    scan_monitor_fallback: bool | None = None
+    monitor_index: int | None = None
+    voice_id: str | None = None
+    live_tts_fallback: bool | None = None
+
+
+class BuildVoicePackRequest(BaseModel):
+    voice_id: str
+    mode: str = Field(default="full", pattern="^(core|full)$")
+
+
+class PickAugmentRequest(BaseModel):
+    augment_id: str
+    clear_choices: bool = False
+
+
+class Base64ImageRequest(BaseModel):
+    image_base64: str = Field(..., description="Data URL or raw base64 PNG/JPEG")
+
+
+class SyncDataRequest(BaseModel):
+    force: bool = False
+
+
+class AppController:
+    """Thread-safe zero-touch state manager coordinating Riot API, OCR, and round state."""
+
+    def __init__(self, store: DataStore, start_workers: bool = True) -> None:
+        self.store = store
+        self.riot = RiotLiveConnector(store)
+        self.detector = AugmentVisionDetector(store)
+        self.voice_mgr = VoiceManager()
+        self.user_prefs_path = self.store.cache_dir / "user_prefs.json"
+        self._lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._start_workers = start_workers
+        self._startup_check_done = False
+        self.syncing: bool = False
+        self.catalog_version: int = 1
+
+        jinx = store.resolve_hero_id("Jinx") or "222"
+        default_allies = [
+            hid for hid in (
+                store.resolve_hero_id("Zed"),
+                store.resolve_hero_id("Jayce"),
+                store.resolve_hero_id("Talon"),
+                store.resolve_hero_id("Pyke"),
+            ) if hid
+        ]
+        default_enemies = [
+            hid for hid in (
+                store.resolve_hero_id("Sion"),
+                store.resolve_hero_id("Ornn"),
+                store.resolve_hero_id("Leona"),
+                store.resolve_hero_id("DrMundo"),
+                store.resolve_hero_id("Swain"),
+            ) if hid
+        ]
+        default_choices = self._pick_demo_choices(jinx)
+
+        self.my_hero_id: str = jinx
+        self.ally_ids: list[str] = default_allies
+        self.enemy_ids: list[str] = default_enemies
+        self.bench_hero_ids: list[str] = []
+        self.choice_augment_ids: list[str] = default_choices
+        self.picked_augment_ids: list[str] = []
+
+        # Per-round automation tracking
+        self.selection_active: bool = False
+        self.round_number: int = 1
+        self.slot_rerolled: list[bool] = [False] * len(default_choices)
+        self.rerolls_left: int = len(default_choices)
+        self.round_seen_augments: list[str] = list(default_choices)
+        self.last_cards_seen_at: float = 0.0
+        self.last_auto_picked_id: str | None = None
+        self.last_auto_pick_method: str = ""
+        self.announce_seq: int = 0
+
+        # Passive read-only cursor trace sampled ONLY while selection_active is True:
+        # entries of (timestamp, rx, ry, slot_or_None)
+        self._cursor_trace: deque[tuple[float, float, float, int | None]] = deque(maxlen=100)
+        self._pending_close_slot: int | None = None
+        self._close_started_at: float = 0.0
+
+        self.band: str = "all"
+        self.client_locale: str = "zh_MY"
+        self.client_region: str = "NA"
+        self.client_version: str = ""
+        self.auto_sync_game: bool = True
+        self.auto_ocr: bool = True
+        self.auto_record_pick: bool = True
+        self.scan_monitor_fallback: bool = False
+        self.monitor_index: int = 1
+        self.voice_id: str = self._load_initial_voice_id()
+        self.live_tts_fallback: bool = self._load_pref("live_tts_fallback", False)
+
+        self.game_status: dict[str, Any] = {
+            "connected": False,
+            "phase": "Offline",
+            "source": "demo",
+            "active_player": "",
+        }
+        self.ocr_status: dict[str, Any] = {
+            "window_found": False,
+            "last_mode": "idle",
+            "last_raw_texts": [],
+            "last_detected_at": 0.0,
+            "source": "demo",
+        }
+        self._last_live_match_sig: tuple[Any, ...] | None = None
+        self.version: int = 1
+        self._cached_eval: dict[str, Any] | None = None
+
+    def _read_user_prefs(self) -> dict[str, Any]:
+        if not self.user_prefs_path.is_file():
+            return {}
+        try:
+            data = json.loads(self.user_prefs_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_user_prefs(self) -> None:
+        try:
+            self.user_prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            data = self._read_user_prefs()
+            data["voice_id"] = self.voice_id
+            data["live_tts_fallback"] = bool(self.live_tts_fallback)
+            tmp = self.user_prefs_path.with_name(f".{self.user_prefs_path.name}.part")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.user_prefs_path)
+        except Exception as exc:
+            log.debug("Failed saving user_prefs.json: %s", exc)
+
+    def _load_pref(self, key: str, default: Any) -> Any:
+        return self._read_user_prefs().get(key, default)
+
+    def _load_initial_voice_id(self) -> str:
+        saved = self._load_pref("voice_id", None)
+        if saved is not None:
+            return self.voice_mgr.get_valid_voice_id(str(saved))
+        # Default to `taffy` if core pack clips already exist; else browser TTS
+        for candidate in ("taffy", "azuma", "nana7mi"):
+            if self.voice_mgr.has_any_ready_clip(candidate):
+                return candidate
+        return "browser"
+
+    def _pick_demo_choices(self, hero_id: str) -> list[str]:
+        _, ha, _ = self.store.get_hero_band_stats(hero_id, "all")
+        golds = sorted(
+            [
+                (aid, row["win_rate"])
+                for aid, row in ha.items()
+                if aid in self.store.augments
+                and self.store.augments[aid]["rarity"] == "gold"
+                and row.get("games", 0) > 4000
+            ],
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        if len(golds) >= 20:
+            return [golds[15][0], golds[len(golds) // 2][0], golds[-3][0]]
+        return [a for a in list(self.store.augments.keys())[:3]]
+
+    def bump(self) -> None:
+        self._cached_eval = None
+        self.version += 1
+
+    def start(self) -> None:
+        if not self._start_workers:
+            return
+        threading.Thread(target=self._riot_loop, name="riot-poller", daemon=True).start()
+        threading.Thread(target=self._ocr_loop, name="ocr-watcher", daemon=True).start()
+        threading.Thread(target=self._cursor_loop, name="cursor-sampler", daemon=True).start()
+        threading.Thread(target=self._data_sync_loop, name="data-auto-sync", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def is_busy_in_game(self) -> bool:
+        """Return True while an active match or augment selection is running (defer background sync)."""
+        with self._lock:
+            phase = str(self.game_status.get("phase") or "")
+            return bool(self.selection_active or phase in BUSY_GAME_PHASES)
+
+    def perform_data_sync(self, force: bool = False, blocking: bool = True) -> dict[str, Any]:
+        """Download/check upstream updates into a shadow DataStore and atomically hot-swap if changed."""
+        if not self._sync_lock.acquire(blocking=blocking):
+            return {"skipped": True, "reason": "sync_in_progress"}
+        try:
+            with self._lock:
+                self.syncing = True
+                cache_dir = self.store.cache_dir
+                self.bump()
+
+            fresh_store = DataStore(cache_dir=cache_dir)
+            info = fresh_store.sync(force=force)
+            should_swap = bool(info.get("changed") or force)
+            fresh_matcher = AugmentNameMatcher(fresh_store) if should_swap else None
+
+            with self._lock:
+                if should_swap:
+                    self.store = fresh_store
+                    self.riot.store = fresh_store
+                    self.detector.store = fresh_store
+                    if fresh_matcher is not None:
+                        self.detector.matcher = fresh_matcher
+                    self.catalog_version += 1
+                else:
+                    self.store.last_checked_at = fresh_store.last_checked_at
+                    self.store.last_updated_at = fresh_store.last_updated_at
+                    self.store.last_check_result = fresh_store.last_check_result
+                    self.store.last_summary = fresh_store.last_summary
+                    self.store.last_error = fresh_store.last_error
+
+                info["patch_gap"] = self.store.get_patch_gap_info(self.client_version)
+                self.syncing = False
+                self.bump()
+            return info
+        except Exception as exc:
+            with self._lock:
+                self.store.last_checked_at = time.time()
+                self.store.last_check_result = "error"
+                self.store.last_error = str(exc)
+                self.syncing = False
+                self.bump()
+            if blocking:
+                raise
+            log.warning("Background data sync failed: %s", exc)
+            return {"changed": False, "result": "error", "error": str(exc)}
+        finally:
+            self._sync_lock.release()
+
+    def _data_sync_loop(self) -> None:
+        """Startup zero-wait async check + periodic 6h (or 1h during NA patch gap) idle hot-update."""
+        if self._stop_event.wait(3.0):
+            return
+        while not self._stop_event.is_set():
+            try:
+                now = time.time()
+                with self._lock:
+                    last_chk = self.store.last_checked_at
+                    gap_active = self.store.is_patch_gap_active(self.client_version)
+                interval = PATCH_GAP_AUTO_SYNC_INTERVAL_SEC if gap_active else NORMAL_AUTO_SYNC_INTERVAL_SEC
+
+                due = False
+                if not self._startup_check_done:
+                    self._startup_check_done = True
+                    if last_chk <= 0.0 or (now - last_chk) >= STARTUP_CHECK_AGE_SEC:
+                        due = True
+                elif (now - last_chk) >= interval:
+                    due = True
+
+                if due and not self.is_busy_in_game():
+                    log.info("Running background incremental data check (patch_gap=%s)...", gap_active)
+                    res = self.perform_data_sync(force=False, blocking=False)
+                    if res.get("summary"):
+                        log.info("Background data check complete: %s", res["summary"])
+            except Exception as exc:
+                log.debug("Auto data sync loop error: %s", exc)
+            self._stop_event.wait(60.0)
+
+    # ------------------------------------------------------------------
+    # Zero-touch Round & Per-Slot Reroll State Machine
+    # ------------------------------------------------------------------
+
+    def record_cursor_sample(
+        self,
+        rx: float,
+        ry: float,
+        now: float | None = None,
+        window_size: tuple[int, int] = (1920, 1080),
+    ) -> int | None:
+        """Record a normalized read-only cursor sample and return hovered card slot (if any)."""
+        ts = time.time() if now is None else now
+        boxes = self.detector.get_active_boxes(window_size[0], window_size[1])
+        # Match current card count if calibrated boxes differ
+        n_cards = len(self.choice_augment_ids)
+        if n_cards in (3, 4) and len(boxes) != n_cards:
+            from .vision_watcher import _aspect_adjusted_boxes
+            boxes = _aspect_adjusted_boxes(window_size[0], window_size[1])
+        slot = hit_test_card_slot(rx, ry, boxes)
+        with self._lock:
+            self._cursor_trace.append((ts, rx, ry, slot))
+        return slot
+
+    def infer_clicked_slot(self, window_start: float, window_end: float) -> int | None:
+        """Infer which card slot was clicked right before the selection screen vanished.
+
+        Weights samples inside `[window_start, window_end]` inversely by cursor speed
+        so stationary clicks dominate over post-click mouse flicks across other cards.
+        """
+        with self._lock:
+            samples = list(self._cursor_trace)
+        if not samples:
+            return None
+
+        slot_weights: dict[int, float] = {}
+        prev_sample: tuple[float, float, float, int | None] | None = None
+        for samp in samples:
+            ts, rx, ry, slot = samp
+            speed = 0.0
+            if prev_sample is not None:
+                dt = max(0.01, ts - prev_sample[0])
+                dist = math.hypot(rx - prev_sample[1], ry - prev_sample[2])
+                speed = dist / dt  # normalized screen widths per second
+            prev_sample = samp
+
+            if not (window_start <= ts <= window_end) or slot is None:
+                continue
+            # Stationary hover/click (speed ~ 0) -> weight ~ 1.0; fast flick (speed > 2.0/s) -> weight < 0.15
+            recency = 1.0 + 0.35 * max(0.0, (ts - window_start) / max(0.05, window_end - window_start))
+            weight = recency / (1.0 + speed * 3.5)
+            slot_weights[slot] = slot_weights.get(slot, 0.0) + weight
+
+        if not slot_weights:
+            return None
+        best_slot, best_w = max(slot_weights.items(), key=lambda kv: kv[1])
+        return best_slot if best_w >= 0.35 else None
+
+    def ingest_detected_cards(self, matched_ids: list[str], now: float | None = None) -> bool:
+        """Process live OCR card observation; returns True if UI state changed."""
+        ts = time.time() if now is None else now
+        clean = [str(a) for a in matched_ids if str(a) in self.store.augments]
+
+        with self._lock:
+            if len(clean) >= 2:
+                self.last_cards_seen_at = ts
+                self.ocr_status["last_detected_at"] = ts
+                self._pending_close_slot = None
+                self._close_started_at = 0.0
+
+                if not self.selection_active:
+                    # Brand-new augment selection round opened on screen!
+                    self.selection_active = True
+                    self._cursor_trace.clear()
+                    if clean != self.choice_augment_ids or any(self.slot_rerolled):
+                        self.round_number += 1
+                    self.choice_augment_ids = list(clean)
+                    self.slot_rerolled = [False] * len(clean)
+                    self.rerolls_left = len(clean)
+                    self.round_seen_augments = list(clean)
+                    self.announce_seq += 1
+                    self.bump()
+                    return True
+
+                if clean != self.choice_augment_ids:
+                    # Selection screen is already open -> check which slots were rerolled!
+                    if len(clean) == len(self.choice_augment_ids):
+                        diff_slots = [
+                            idx for idx, (old_a, new_a) in enumerate(zip(self.choice_augment_ids, clean))
+                            if old_a != new_a
+                        ]
+                        if 1 <= len(diff_slots) < len(clean):
+                            while len(self.slot_rerolled) < len(clean):
+                                self.slot_rerolled.append(False)
+                            for idx in diff_slots:
+                                self.slot_rerolled[idx] = True
+                        else:
+                            # All slots changed simultaneously (back-to-back augment round!)
+                            self.round_number += 1
+                            self.slot_rerolled = [False] * len(clean)
+                            self.round_seen_augments = []
+                            self._cursor_trace.clear()
+                    else:
+                        self.slot_rerolled = [False] * len(clean)
+
+                    self.choice_augment_ids = list(clean)
+                    for aid in clean:
+                        if aid not in self.round_seen_augments:
+                            self.round_seen_augments.append(aid)
+                    self.rerolls_left = sum(1 for used in self.slot_rerolled if not used)
+                    self.announce_seq += 1
+                    self.bump()
+                    return True
+
+                return False
+
+            # No cards currently on screen: snapshot cursor slot right when cards first disappear!
+            if self.selection_active:
+                if self._close_started_at == 0.0:
+                    self._close_started_at = ts
+                    self._pending_close_slot = self.infer_clicked_slot(
+                        window_start=self.last_cards_seen_at - 0.55,
+                        window_end=ts + 0.05,
+                    )
+
+                if (ts - self.last_cards_seen_at) >= 2.0:
+                    self.selection_active = False
+                    clicked_slot = self._pending_close_slot
+                    self._pending_close_slot = None
+                    self._close_started_at = 0.0
+
+                    if self.auto_record_pick and self.choice_augment_ids:
+                        chosen_id: str | None = None
+                        method = ""
+                        if clicked_slot is not None and 0 <= clicked_slot < len(self.choice_augment_ids):
+                            chosen_id = self.choice_augment_ids[clicked_slot]
+                            method = "cursor"
+                        else:
+                            ev = evaluate_choices(
+                                store=self.store,
+                                my_hero_id=self.my_hero_id,
+                                choice_augment_ids=self.choice_augment_ids,
+                                ally_ids=self.ally_ids,
+                                enemy_ids=self.enemy_ids,
+                                picked_augment_ids=self.picked_augment_ids,
+                                rerolls_left=self.rerolls_left,
+                                slot_rerolled=self.slot_rerolled,
+                                seen_augment_ids=self.round_seen_augments,
+                                band=self.band,
+                                client_locale=self.client_locale,
+                            )
+                            cards = ev.get("cards") or []
+                            if cards:
+                                winner = min(cards, key=lambda c: c.get("choice_rank", 99))
+                                chosen_id = winner["id"]
+                                method = "recommend_fallback"
+
+                        if chosen_id and chosen_id not in self.picked_augment_ids and len(self.picked_augment_ids) < 6:
+                            self.picked_augment_ids.append(chosen_id)
+                            self.last_auto_picked_id = chosen_id
+                            self.last_auto_pick_method = method
+                    self._cursor_trace.clear()
+                    self.bump()
+                    return True
+
+            return False
+
+    # ------------------------------------------------------------------
+    # Background Workers
+    # ------------------------------------------------------------------
+
+    def _riot_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                info = self.riot.poll()
+                with self._lock:
+                    prev_conn = self.game_status.get("connected")
+                    prev_phase = self.game_status.get("phase")
+                    det_loc = info.get("locale") or ""
+                    det_reg = info.get("region") or ""
+                    det_ver = info.get("client_version") or ""
+                    loc_changed = False
+                    if det_loc and det_loc != self.client_locale:
+                        self.client_locale = det_loc
+                        loc_changed = True
+                    if det_reg:
+                        self.client_region = det_reg
+                    if det_ver and det_ver != self.client_version:
+                        self.client_version = det_ver
+                        loc_changed = True
+                    self.game_status = {
+                        "connected": bool(info.get("connected")),
+                        "phase": info.get("phase", "Offline"),
+                        "source": info.get("source", "none"),
+                        "active_player": info.get("active_player", ""),
+                        "locale": self.client_locale,
+                        "region": self.client_region,
+                        "client_version": self.client_version,
+                    }
+                    changed = (
+                        (prev_conn != self.game_status["connected"])
+                        or (prev_phase != self.game_status["phase"])
+                        or loc_changed
+                    )
+
+                    if self.auto_sync_game and info.get("connected"):
+                        live_hero = info.get("my_hero_id")
+                        live_allies = info.get("ally_ids") or []
+                        live_enemies = info.get("enemy_ids") or []
+                        live_bench = info.get("bench_hero_ids") or []
+
+                        if live_bench != self.bench_hero_ids:
+                            self.bench_hero_ids = live_bench
+                            changed = True
+
+                        if live_hero and live_hero in self.store.heroes:
+                            sig = (info.get("phase"), live_hero, tuple(sorted(live_allies)), tuple(sorted(live_enemies)))
+                            if sig != self._last_live_match_sig:
+                                if (
+                                    self._last_live_match_sig is None
+                                    or self._last_live_match_sig[1] != live_hero
+                                ):
+                                    self.picked_augment_ids = []
+                                    self.round_number = 0
+                                    self.selection_active = False
+                                    self.last_auto_picked_id = None
+                                    self.last_auto_pick_method = ""
+                                self._last_live_match_sig = sig
+                                self.my_hero_id = live_hero
+                                self.ally_ids = live_allies
+                                if live_enemies or info.get("phase") == "ChampSelect":
+                                    self.enemy_ids = live_enemies
+                                changed = True
+
+                    if changed:
+                        self.bump()
+            except Exception as exc:
+                log.debug("Riot poll error: %s", exc)
+            self._stop_event.wait(1.8)
+
+    def _cursor_loop(self) -> None:
+        """Sample read-only cursor coordinates at 25Hz ONLY while augment cards are open."""
+        while not self._stop_event.is_set():
+            with self._lock:
+                active = self.selection_active and self.auto_record_pick
+            if not active:
+                self._stop_event.wait(0.25)
+                continue
+            try:
+                rect = get_league_game_rect()
+                pos = get_cursor_rel_in_rect(rect)
+                if pos is not None and rect is not None:
+                    self.record_cursor_sample(
+                        rx=pos[0],
+                        ry=pos[1],
+                        window_size=(rect.width, rect.height),
+                    )
+            except Exception:
+                pass
+            self._stop_event.wait(0.04)
+
+    def _ocr_loop(self) -> None:
+        while not self._stop_event.is_set():
+            sleep_s = 1.4
+            try:
+                rect = get_league_game_rect()
+                win_found = rect is not None
+                with self._lock:
+                    auto_on = self.auto_ocr
+                    mon_idx = self.monitor_index
+                    fallback = self.scan_monitor_fallback
+                    if self.ocr_status["window_found"] != win_found:
+                        self.ocr_status["window_found"] = win_found
+                        self.version += 1
+
+                if auto_on and (win_found or fallback):
+                    sleep_s = 0.45  # Sub-0.5s reaction when game window is live!
+                    res = self.detector.scan_live_screen(
+                        monitor_index=mon_idx,
+                        fallback_to_monitor=fallback,
+                        force_full_scan=False,
+                    )
+                    matched = res.get("matched_ids") or []
+                    mode = res.get("mode", "idle")
+                    with self._lock:
+                        self.ocr_status["last_mode"] = mode
+                        self.ocr_status["source"] = res.get("source", "none")
+                        if res.get("raw_texts"):
+                            self.ocr_status["last_raw_texts"] = res["raw_texts"]
+
+                    if mode != "throttled":
+                        self.ingest_detected_cards(matched)
+            except Exception as exc:
+                log.debug("OCR watcher error: %s", exc)
+            self._stop_event.wait(sleep_s)
+
+    def load_preset(self, preset_key: str) -> dict[str, Any]:
+        h = self.store.resolve_hero_id
+        with self._lock:
+            if preset_key == "jinx_vs_tanks":
+                hero = h("Jinx") or "222"
+                self.my_hero_id = hero
+                self.ally_ids = [x for x in (h("Zed"), h("Jayce"), h("Talon"), h("Pyke")) if x]
+                self.enemy_ids = [x for x in (h("Sion"), h("Ornn"), h("Leona"), h("DrMundo"), h("Swain")) if x]
+                self.picked_augment_ids = []
+                self.choice_augment_ids = self._pick_demo_choices(hero)
+                self.slot_rerolled = [False] * len(self.choice_augment_ids)
+                self.rerolls_left = len(self.choice_augment_ids)
+            elif preset_key == "katarina_vs_cc":
+                hero = h("Katarina") or "55"
+                self.my_hero_id = hero
+                self.ally_ids = [x for x in (h("Lux"), h("Xerath"), h("Ezreal"), h("Janna")) if x]
+                self.enemy_ids = [x for x in (h("Leona"), h("Nautilus"), h("Lissandra"), h("Malzahar"), h("Vi")) if x]
+                self.picked_augment_ids = []
+                _, ha, _ = self.store.get_hero_band_stats(hero, "all")
+                pris = sorted(
+                    [
+                        (aid, r["win_rate"])
+                        for aid, r in ha.items()
+                        if aid in self.store.augments
+                        and self.store.augments[aid]["rarity"] == "prismatic"
+                        and r.get("games", 0) > 2500
+                    ],
+                    key=lambda x: x[1],
+                    reverse=True,
+                )
+                self.choice_augment_ids = (
+                    [pris[8][0], pris[len(pris) // 2][0], pris[-4][0]]
+                    if len(pris) >= 15
+                    else self._pick_demo_choices(hero)
+                )
+                self.slot_rerolled = [False] * len(self.choice_augment_ids)
+                self.rerolls_left = len(self.choice_augment_ids)
+            elif preset_key == "bad_roll_salvage":
+                hero = h("Ezreal") or "81"
+                self.my_hero_id = hero
+                self.ally_ids = [x for x in (h("Nautilus"), h("Viktor"), h("Ashe"), h("Karma")) if x]
+                self.enemy_ids = [x for x in (h("Zed"), h("KhaZix"), h("Fizz"), h("Jhin"), h("Pyke")) if x]
+                self.picked_augment_ids = []
+                _, ha, _ = self.store.get_hero_band_stats(hero, "all")
+                silvers = sorted(
+                    [
+                        (aid, r["win_rate"])
+                        for aid, r in ha.items()
+                        if aid in self.store.augments
+                        and self.store.augments[aid]["rarity"] == "silver"
+                        and r.get("games", 0) > 3000
+                    ],
+                    key=lambda x: x[1],
+                    reverse=True,
+                )
+                self.choice_augment_ids = (
+                    [silvers[-12][0], silvers[-6][0], silvers[-2][0]]
+                    if len(silvers) >= 15
+                    else self._pick_demo_choices(hero)
+                )
+                # Simulate mid-round where slots 2 & 3 already bricked so only slot 1 has a roll left!
+                self.slot_rerolled = [False, True, True]
+                self.rerolls_left = 1
+            else:
+                raise ValueError(f"Unknown preset: {preset_key}")
+
+            self.round_seen_augments = list(self.choice_augment_ids)
+            self.announce_seq += 1
+            self.bump()
+            return self.get_snapshot()
+
+    def get_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            if self._cached_eval is None:
+                eval_data = evaluate_choices(
+                    store=self.store,
+                    my_hero_id=self.my_hero_id,
+                    choice_augment_ids=self.choice_augment_ids,
+                    ally_ids=self.ally_ids,
+                    enemy_ids=self.enemy_ids,
+                    picked_augment_ids=self.picked_augment_ids,
+                    rerolls_left=self.rerolls_left,
+                    slot_rerolled=self.slot_rerolled,
+                    seen_augment_ids=self.round_seen_augments,
+                    band=self.band,
+                    client_locale=self.client_locale,
+                )
+                bench_candidates = ([self.my_hero_id] if self.my_hero_id else []) + list(self.bench_hero_ids)
+                bench_ranked = (
+                    rank_bench_heroes(self.store, bench_candidates, self.ally_ids, band=self.band)
+                    if self.bench_hero_ids
+                    else []
+                )
+                self._cached_eval = {
+                    "evaluation": eval_data,
+                    "bench_ranked": bench_ranked,
+                }
+
+            cached_eval = dict(self._cached_eval)
+            ev_obj = dict(cached_eval["evaluation"])
+            vp = ev_obj.get("voice_parts") or {}
+            ev_obj["styled_voice_cue"] = self.voice_mgr.style_full_cue(
+                self.voice_id,
+                ev_obj.get("voice_cue") or "",
+                action_text=str(vp.get("action_text") or ""),
+                augment_name=str(vp.get("augment_name") or ""),
+            )
+            cached_eval["evaluation"] = ev_obj
+
+            return {
+                "version": self.version,
+                "announce_seq": self.announce_seq,
+                "round_state": {
+                    "selection_active": self.selection_active,
+                    "round_number": self.round_number,
+                    "slot_rerolled": list(self.slot_rerolled),
+                    "last_auto_picked_id": self.last_auto_picked_id,
+                    "last_auto_pick_method": self.last_auto_pick_method,
+                },
+                "settings": {
+                    "band": self.band,
+                    "client_locale": self.client_locale,
+                    "rerolls_left": self.rerolls_left,
+                    "auto_sync_game": self.auto_sync_game,
+                    "auto_ocr": self.auto_ocr,
+                    "auto_record_pick": self.auto_record_pick,
+                    "scan_monitor_fallback": self.scan_monitor_fallback,
+                    "monitor_index": self.monitor_index,
+                    "voice_id": self.voice_id,
+                    "live_tts_fallback": self.live_tts_fallback,
+                },
+                "voice_status": self.voice_mgr.get_status(
+                    selected_voice_id=self.voice_id,
+                    live_tts_fallback=self.live_tts_fallback,
+                    store=self.store,
+                ),
+                "dataset": {
+                    "patch": self.store.latest.get("patch", ""),
+                    "seq": self.store.latest.get("seq", 0),
+                    "matches": self.store.latest.get("matches", 0),
+                    "snapshot_at": self.store.latest.get("snapshot_at", ""),
+                    "ddragon_version": self.store.ddragon_version,
+                    "catalog_version": self.catalog_version,
+                    "syncing": self.syncing,
+                    "last_checked_at": self.store.last_checked_at,
+                    "last_updated_at": self.store.last_updated_at,
+                    "last_check_result": self.store.last_check_result,
+                    "last_summary": self.store.last_summary,
+                    "last_error": self.store.last_error,
+                    "auto_interval_hours": 1 if self.store.is_patch_gap_active(self.client_version) else 6,
+                    "patch_gap": self.store.get_patch_gap_info(self.client_version),
+                },
+                "game_status": dict(self.game_status),
+                "ocr_status": dict(self.ocr_status),
+                "state": {
+                    "my_hero_id": self.my_hero_id,
+                    "ally_ids": list(self.ally_ids),
+                    "enemy_ids": list(self.enemy_ids),
+                    "choice_augment_ids": list(self.choice_augment_ids),
+                    "picked_augment_ids": list(self.picked_augment_ids),
+                },
+                **cached_eval,
+            }
+
+
+def create_app(store: DataStore | None = None, start_workers: bool = True) -> FastAPI:
+    ds = store or DataStore()
+    ds.load_or_sync()
+    ctrl = AppController(ds, start_workers=start_workers)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        ctrl.start()
+        try:
+            yield
+        finally:
+            ctrl.stop()
+
+    app = FastAPI(title="HexCoach ARAM: Mayhem Assistant", lifespan=lifespan)
+    app.state.controller = ctrl
+    app.state.store = ds
+
+    @app.get("/")
+    def index_page() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/catalog")
+    def get_catalog() -> dict[str, Any]:
+        with ctrl._lock:
+            cur_store = ctrl.store
+            cat_ver = ctrl.catalog_version
+        heroes_list = sorted(
+            [
+                {
+                    "id": h["id"],
+                    "alias": h["alias"],
+                    "name_en": h["name_en"],
+                    "name_cn": h["name_cn"],
+                    "name_my": h.get("name_my", h["name_cn"]),
+                    "name_tw": h.get("name_tw", h["name_cn"]),
+                    "title_cn": h["title_cn"],
+                    "icon": h["icon"],
+                    "damage_type": h["damage_type"],
+                    "is_tank": h["is_tank"],
+                    "win_rate": round(float(h["win_rate"]), 4),
+                    "keywords": h["keywords"],
+                }
+                for h in cur_store.heroes.values()
+            ],
+            key=lambda x: x["name_en"].lower(),
+        )
+        augments_list = sorted(
+            [
+                {
+                    "id": a["id"],
+                    "name_en": a["name_en"],
+                    "name_cn": a["name_cn"],
+                    "name_my": a.get("name_my", a["name_cn"]),
+                    "name_tw": a.get("name_tw", a["name_cn"]),
+                    "rarity": a["rarity"],
+                    "icon": a["icon"],
+                    "fallback_icon": a["fallback_icon"],
+                    "tag_labels": a["tag_labels"],
+                    "in_current_stats": a["in_current_stats"],
+                }
+                for a in cur_store.augments.values()
+            ],
+            key=lambda x: (not x["in_current_stats"], x["name_en"].lower()),
+        )
+        monitors = []
+        try:
+            mss_cls = getattr(mss, "MSS", mss.mss)
+            with mss_cls() as sct:
+                for idx, m in enumerate(sct.monitors[1:], start=1):
+                    monitors.append({
+                        "index": idx,
+                        "label": f"显示器 #{idx} ({m['width']}x{m['height']})",
+                    })
+        except Exception:
+            monitors = [{"index": 1, "label": "显示器 #1"}]
+        return {
+            "catalog_version": cat_ver,
+            "heroes": heroes_list,
+            "augments": augments_list,
+            "monitors": monitors,
+        }
+
+    @app.get("/api/state")
+    def get_state(since_version: int = 0) -> dict[str, Any]:
+        with ctrl._lock:
+            if since_version and ctrl.version == since_version:
+                return {"unchanged": True, "version": ctrl.version}
+            return ctrl.get_snapshot()
+
+    @app.post("/api/state")
+    def update_state(req: UpdateStateRequest) -> dict[str, Any]:
+        with ctrl._lock:
+            cur_store = ctrl.store
+            if req.my_hero_id is not None:
+                hid = cur_store.resolve_hero_id(req.my_hero_id)
+                if not hid:
+                    raise HTTPException(status_code=400, detail=f"Unknown hero: {req.my_hero_id}")
+                ctrl.my_hero_id = hid
+            if req.ally_ids is not None:
+                resolved = []
+                for x in req.ally_ids[:4]:
+                    hid = cur_store.resolve_hero_id(x)
+                    if hid and hid != ctrl.my_hero_id and hid not in resolved:
+                        resolved.append(hid)
+                ctrl.ally_ids = resolved
+            if req.enemy_ids is not None:
+                resolved_e = []
+                for x in req.enemy_ids[:5]:
+                    hid = cur_store.resolve_hero_id(x)
+                    if hid and hid not in resolved_e:
+                        resolved_e.append(hid)
+                ctrl.enemy_ids = resolved_e
+            if req.choice_augment_ids is not None:
+                new_choices = [str(a) for a in req.choice_augment_ids[:4] if str(a) in cur_store.augments]
+                ctrl.choice_augment_ids = new_choices
+                if req.slot_rerolled is None:
+                    ctrl.slot_rerolled = [False] * len(new_choices)
+                    ctrl.rerolls_left = len(new_choices)
+                ctrl.round_seen_augments = list(new_choices)
+            if req.slot_rerolled is not None:
+                ctrl.slot_rerolled = [bool(x) for x in req.slot_rerolled[: len(ctrl.choice_augment_ids)]]
+                ctrl.rerolls_left = sum(1 for u in ctrl.slot_rerolled if not u)
+            if req.picked_augment_ids is not None:
+                seen_p: list[str] = []
+                for a in req.picked_augment_ids[:6]:
+                    sa = str(a)
+                    if sa in cur_store.augments and sa not in seen_p:
+                        seen_p.append(sa)
+                ctrl.picked_augment_ids = seen_p
+            if req.rerolls_left is not None:
+                ctrl.rerolls_left = max(0, min(10, int(req.rerolls_left)))
+                if req.slot_rerolled is None and req.rerolls_left == 0:
+                    ctrl.slot_rerolled = [True] * len(ctrl.choice_augment_ids)
+                elif req.slot_rerolled is None and req.rerolls_left >= len(ctrl.choice_augment_ids):
+                    ctrl.slot_rerolled = [False] * len(ctrl.choice_augment_ids)
+            if req.band is not None and req.band in ("all", "high", "mid", "casual"):
+                ctrl.band = req.band
+            if req.client_locale is not None and req.client_locale in ("zh_MY", "zh_TW", "zh_CN", "en_US"):
+                ctrl.client_locale = req.client_locale
+            if req.auto_sync_game is not None:
+                ctrl.auto_sync_game = bool(req.auto_sync_game)
+            if req.auto_ocr is not None:
+                ctrl.auto_ocr = bool(req.auto_ocr)
+            if req.auto_record_pick is not None:
+                ctrl.auto_record_pick = bool(req.auto_record_pick)
+            if req.scan_monitor_fallback is not None:
+                ctrl.scan_monitor_fallback = bool(req.scan_monitor_fallback)
+            if req.monitor_index is not None:
+                ctrl.monitor_index = max(1, int(req.monitor_index))
+            prefs_dirty = False
+            if req.voice_id is not None:
+                ctrl.voice_id = ctrl.voice_mgr.get_valid_voice_id(req.voice_id)
+                prefs_dirty = True
+            if req.live_tts_fallback is not None:
+                ctrl.live_tts_fallback = bool(req.live_tts_fallback)
+                prefs_dirty = True
+            if prefs_dirty:
+                ctrl._save_user_prefs()
+            ctrl.bump()
+            return ctrl.get_snapshot()
+
+    @app.post("/api/pick")
+    def pick_augment(req: PickAugmentRequest) -> dict[str, Any]:
+        aid = str(req.augment_id)
+        with ctrl._lock:
+            if aid not in ctrl.store.augments:
+                raise HTTPException(status_code=400, detail=f"Unknown augment: {aid}")
+            if aid not in ctrl.picked_augment_ids and len(ctrl.picked_augment_ids) < 6:
+                ctrl.picked_augment_ids.append(aid)
+            if req.clear_choices:
+                ctrl.choice_augment_ids = []
+            ctrl.bump()
+            return ctrl.get_snapshot()
+
+    @app.post("/api/preset/{preset_key}")
+    def apply_preset(preset_key: str) -> dict[str, Any]:
+        try:
+            return ctrl.load_preset(preset_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/vision/scan-now")
+    def scan_screen_now() -> dict[str, Any]:
+        with ctrl._lock:
+            mon_idx = ctrl.monitor_index
+        res = ctrl.detector.scan_live_screen(
+            monitor_index=mon_idx,
+            fallback_to_monitor=True,
+            force_full_scan=True,
+        )
+        matched = res.get("matched_ids") or []
+        with ctrl._lock:
+            ctrl.ocr_status["last_mode"] = res.get("mode", "manual")
+            ctrl.ocr_status["source"] = res.get("source", "manual")
+            ctrl.ocr_status["last_raw_texts"] = res.get("raw_texts") or []
+        if matched:
+            ctrl.ingest_detected_cards(matched)
+        with ctrl._lock:
+            ctrl.bump()
+            snap = ctrl.get_snapshot()
+        return {"scan": res, "snapshot": snap}
+
+    @app.post("/api/vision/upload")
+    async def analyze_uploaded_screenshot(file: UploadFile = File(...)) -> dict[str, Any]:
+        raw = await file.read()
+        res = await asyncio.to_thread(ctrl.detector.analyze_image_bytes, raw)
+        matched = res.get("matched_ids") or []
+        with ctrl._lock:
+            ctrl.ocr_status["last_mode"] = res.get("mode", "upload")
+            ctrl.ocr_status["source"] = "uploaded_image"
+            ctrl.ocr_status["last_raw_texts"] = res.get("raw_texts") or []
+        if matched:
+            ctrl.ingest_detected_cards(matched)
+        with ctrl._lock:
+            ctrl.bump()
+            snap = ctrl.get_snapshot()
+        return {"scan": res, "snapshot": snap}
+
+    @app.post("/api/vision/paste")
+    async def analyze_pasted_screenshot(req: Base64ImageRequest) -> dict[str, Any]:
+        b64 = req.image_base64.strip()
+        if "," in b64 and b64.lower().startswith("data:"):
+            b64 = b64.split(",", 1)[1]
+        try:
+            raw = base64.b64decode(b64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid base64 image: {exc}") from exc
+        res = await asyncio.to_thread(ctrl.detector.analyze_image_bytes, raw)
+        matched = res.get("matched_ids") or []
+        with ctrl._lock:
+            ctrl.ocr_status["last_mode"] = res.get("mode", "paste")
+            ctrl.ocr_status["source"] = "pasted_image"
+            ctrl.ocr_status["last_raw_texts"] = res.get("raw_texts") or []
+        if matched:
+            ctrl.ingest_detected_cards(matched)
+        with ctrl._lock:
+            ctrl.bump()
+            snap = ctrl.get_snapshot()
+        return {"scan": res, "snapshot": snap}
+
+    @app.get("/api/voices")
+    def list_voices() -> dict[str, Any]:
+        with ctrl._lock:
+            return ctrl.voice_mgr.get_status(
+                selected_voice_id=ctrl.voice_id,
+                live_tts_fallback=ctrl.live_tts_fallback,
+                store=ctrl.store,
+            )
+
+    @app.get("/api/voice/audio")
+    async def get_voice_audio(
+        voice_id: str = "",
+        text: str = "",
+        action_text: str = "",
+        augment_id: str = "",
+        augment_name: str = "",
+        allow_live: bool | None = None,
+    ) -> Response:
+        with ctrl._lock:
+            vid = ctrl.voice_mgr.get_valid_voice_id(voice_id or ctrl.voice_id)
+            use_live = ctrl.live_tts_fallback if allow_live is None else bool(allow_live)
+        if vid == "browser":
+            return Response(status_code=204)
+        wav_bytes = await asyncio.to_thread(
+            ctrl.voice_mgr.resolve_audio,
+            vid,
+            text,
+            action_text,
+            augment_id,
+            augment_name,
+            use_live,
+        )
+        if not wav_bytes:
+            return Response(status_code=204)
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    @app.post("/api/voice/build-pack")
+    def build_voice_pack(req: BuildVoicePackRequest) -> dict[str, Any]:
+        with ctrl._lock:
+            cur_store = ctrl.store
+            locale = ctrl.client_locale
+        try:
+            job = ctrl.voice_mgr.start_pack_build(
+                voice_id=req.voice_id,
+                store=cur_store,
+                client_locale=locale,
+                mode=req.mode,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        with ctrl._lock:
+            ctrl.bump()
+            snap = ctrl.get_snapshot()
+        return {"job": job, "snapshot": snap}
+
+    @app.post("/api/voice/stop-build")
+    def stop_voice_pack_build() -> dict[str, Any]:
+        job = ctrl.voice_mgr.stop_pack_build()
+        with ctrl._lock:
+            ctrl.bump()
+            snap = ctrl.get_snapshot()
+        return {"job": job, "snapshot": snap}
+
+    @app.post("/api/data/sync")
+    async def trigger_data_sync(req: SyncDataRequest | None = Body(default=None)) -> dict[str, Any]:
+        force = bool(req.force) if req is not None else False
+        info = await asyncio.to_thread(ctrl.perform_data_sync, force, True)
+        app.state.store = ctrl.store
+        with ctrl._lock:
+            snap = ctrl.get_snapshot()
+        return {"sync": info, "snapshot": snap}
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    return app

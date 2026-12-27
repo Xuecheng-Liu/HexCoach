@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HexCoach · 美服海克斯大乱斗全自动副屏战术台</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Status & Controls Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-emblem">◆</div>
+        <div>
+          <h1>HEXCOACH <span class="brand-sub">NA ARAM: MAYHEM 全自动副屏战术台</span></h1>
+          <div class="meta-line" id="datasetMeta">正在加载统计数据...</div>
+          <div class="patch-gap-banner hidden" id="patchGapBanner"></div>
+        </div>
+      </div>
+
+      <div class="status-cluster">
+        <div class="status-pill" id="gameStatusPill" title="通过本地只读接口 127.0.0.1:2999 与 LCU 全自动同步双方10人阵容">
+          <span class="dot" id="gameStatusDot"></span>
+          <span id="gameStatusText">检测客户端中...</span>
+        </div>
+
+        <div class="status-pill" id="ocrStatusPill" title="0.45s 低负载自动监控游戏窗口海克斯三选一与单卡重随">
+          <span class="dot" id="ocrStatusDot"></span>
+          <span id="ocrStatusText">OCR 待命</span>
+        </div>
+
+        <button class="btn btn-cyan" id="btnTestVoice" title="点击一次解锁浏览器自动语音播报并试听当前指令">
+          🔊 试听/激活语音
+        </button>
+
+        <button class="btn btn-ghost" id="btnSyncData" title="极速检查上游最新统计快照与多语种词库（按住 Shift 点击可强制全量重下）">
+          🔄 检查更新
+        </button>
+
+        <button class="btn btn-ghost" id="btnScanNow" title="立即截取主屏识别三选一">
+          📷 立即扫屏
+        </button>
+
+        <label class="btn btn-ghost" for="fileUploadInput" title="也可以直接按 Ctrl+V 粘贴截图测试识别">
+          🖼️ 上传/Ctrl+V
+        </label>
+        <input type="file" id="fileUploadInput" accept="image/*" hidden />
+      </div>
+    </header>
+
+    <!-- Control Strip: Full-Auto Switches, Per-Slot Reroll Status, Band, Presets -->
+    <section class="control-strip">
+      <div class="ctrl-group toggles-group">
+        <span class="auto-badge">全自动托管</span>
+        <label class="switch-item" title="三选一弹出或刷卡更新时，耳机直接语音告诉你选哪张、刷哪张">
+          <input type="checkbox" id="chkVoiceTts" checked />
+          <span>🔊 自动语音播报</span>
+        </label>
+        <select id="selVoice" class="mini-select voice-select" title="选择播报声线（打游戏时直接播放本地预生成音频，0% 显存占用）">
+          <option value="browser">🌐 浏览器默认</option>
+        </select>
+        <button class="btn-chip" id="btnBuildVoicePack" title="使用本地 RTX 4070 一次性生成当前主播全套海克斯离线语音包（打游戏时 0 显存占用）">
+          🎙️ 生成全量语音包
+        </button>
+        <label class="switch-item" title="遇到未预生成的冷门新卡时，临时唤醒 4070 现场合成并永久缓存（空闲120秒自动释放显存）">
+          <input type="checkbox" id="chkLiveTts" />
+          <span>缺词现合</span>
+        </label>
+        <label class="switch-item" title="对局开始时自动同步双方 10 人英雄">
+          <input type="checkbox" id="chkAutoSync" checked />
+          <span>自动读阵容</span>
+        </label>
+        <label class="switch-item" title="自动检测游戏窗口弹出的海克斯三选一及每次单卡刷新">
+          <input type="checkbox" id="chkAutoOcr" checked />
+          <span>自动认卡&跟刷</span>
+        </label>
+        <label class="switch-item" title="选牌界面关闭后，自动把本轮推荐首选记入已拿海克斯，无需动手点击">
+          <input type="checkbox" id="chkAutoRecordPick" checked />
+          <span>选完自动记牌</span>
+        </label>
+        <label class="switch-item" title="找不到游戏窗口时，回退扫描选定的显示器全屏">
+          <input type="checkbox" id="chkMonitorFallback" />
+          <span>全屏兜底:</span>
+        </label>
+        <select id="selMonitor" class="mini-select"></select>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label" id="roundBadgeText">本轮卡槽刷新</span>
+        <div class="segmented" id="slotRerollButtons" title="游戏内单卡刷新会被自动识别；模拟时也可手动点击切换"></div>
+        <button class="btn-chip" id="btnResetSlots" title="重置本轮三个卡槽为未刷新">重置卡槽</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">分段</span>
+        <div class="segmented" id="bandButtons">
+          <button data-band="all" class="active">全体</button>
+          <button data-band="high">前 5%</button>
+          <button data-band="mid">中分</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group presets-group">
+        <span class="ctrl-label">演示</span>
+        <button class="btn-chip" data-preset="jinx_vs_tanks">金克丝 vs 4重坦</button>
+        <button class="btn-chip" data-preset="katarina_vs_cc">卡特 vs 强控链</button>
+        <button class="btn-chip" data-preset="bad_roll_salvage">残局搏最后一刷</button>
+      </div>
+    </section>
+
+    <!-- Champ Select Bench Banner (Visible when LCU is in ChampSelect) -->
+    <section class="bench-panel hidden" id="benchPanel">
+      <div class="section-head">
+        <h2>🎯 选英雄阶段自动推荐（当前英雄 + 替补席胜率 & 阵容缺口排序）</h2>
+      </div>
+      <div class="bench-list" id="benchList"></div>
+    </section>
+
+    <!-- Tactical Summary Banner (Moved right to eye-level!) -->
+    <section class="tactical-banner" id="tacticalBanner">
+      <div class="tactical-icon" id="tacticalIcon">🎯</div>
+      <div class="tactical-body">
+        <div class="tactical-label">
+          <span id="liveSelectionBadge" class="live-sel-pill">待命 / 模拟模式</span>
+          <span id="voiceCuePreview" class="voice-preview"></span>
+        </div>
+        <div class="tactical-text" id="tacticalSummaryText">正在计算海克斯推荐...</div>
+      </div>
+      <div class="tactical-actions">
+        <button class="btn btn-ghost btn-sm" id="btnEditAllChoices">✏️ 手动换卡模拟</button>
+      </div>
+    </section>
+
+    <!-- Main 3-Card (or 4-Card) Augment Decision Arena -->
+    <main class="cards-arena" id="cardsArena"></main>
+
+    <!-- 5v5 Team Composition & Diagnostics Panel -->
+    <section class="comp-grid">
+      <!-- Ally Team -->
+      <div class="team-card team-ally">
+        <div class="team-header">
+          <div>
+            <span class="team-badge ally-badge">己方阵容 MY TEAM</span>
+            <span class="dmg-bar-text" id="allyDamageSummary">AD 50% / AP 50%</span>
+          </div>
+          <button class="btn-link" id="btnClearPicked" title="清空本局已记录的海克斯">重置已拿海克斯</button>
+        </div>
+
+        <div class="heroes-row">
+          <div id="myHeroSlot" class="hero-slot my-hero-slot"></div>
+          <div class="ally-divider"></div>
+          <div id="allySlots" class="slots-group"></div>
+        </div>
+
+        <div class="picked-tray">
+          <span class="tray-label">本局已拿海克斯 (自动记录 & 算协同):</span>
+          <div id="pickedList" class="picked-chips"></div>
+          <button class="btn-mini-add" id="btnAddPicked">+ 手动补录</button>
+        </div>
+      </div>
+
+      <!-- Enemy Team & Diagnostics -->
+      <div class="team-card team-enemy">
+        <div class="team-header">
+          <div>
+            <span class="team-badge enemy-badge">敌方阵容 ENEMY TEAM</span>
+            <span class="sub-hint">进游戏自动同步，点击头像也可手动调整</span>
+          </div>
+          <button class="btn-link" id="btnClearEnemies">清空敌方</button>
+        </div>
+
+        <div class="heroes-row">
+          <div id="enemySlots" class="slots-group"></div>
+        </div>
+
+        <div class="diag-tray" id="diagnosticsList"></div>
+      </div>
+    </section>
+
+    <!-- Bottom Reference: Hero Top Augments Pool (What You're Fishing For) & Core Builds -->
+    <section class="bottom-grid">
+      <div class="ref-card">
+        <div class="section-head">
+          <h2>🏆 本英雄在当前阵容下的最强海克斯池（免费刷卡追梦目标）</h2>
+          <span class="sub-hint">已计入当前双方 10 人阵容修正分</span>
+        </div>
+        <div class="pool-columns" id="topPoolsGrid"></div>
+      </div>
+
+      <div class="ref-card builds-card">
+        <div class="section-head">
+          <h2>⚔️ 高胜率核心三件套参考</h2>
+          <span class="sub-hint" id="heroBaseStatsHint"></span>
+        </div>
+        <div id="coreBuildsList" class="builds-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Universal Search Picker Modal (Heroes & Augments) -->
+  <div class="modal-backdrop hidden" id="pickerModal">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="pickerTitle">选择</h3>
+        <button class="modal-close" id="btnCloseModal">✕</button>
+      </div>
+      <div class="modal-toolbar">
+        <input
+          type="text"
+          id="pickerSearchInput"
+          class="search-input"
+          placeholder="输入英文或中文搜索（如 Jinx / 金克丝 / Giant Slayer / 巨人）..."
+          autocomplete="off"
+        />
+        <div class="rarity-filters hidden" id="pickerRarityFilters">
+          <button data-rarity="all" class="active">全部</button>
+          <button data-rarity="silver">白银 Silver</button>
+          <button data-rarity="gold">黄金 Gold</button>
+          <button data-rarity="prismatic">棱彩 Prismatic</button>
+        </div>
+      </div>
+      <div class="picker-grid" id="pickerGrid"></div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toastBox"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,318 @@
+"""Read-only Riot Live Client Data API (127.0.0.1:2999) & LCU Local API connector.
+
+Safety boundaries:
+- Strictly read-only localhost HTTP GET calls to Riot's official local endpoints.
+- Never reads game process memory, never injects DLLs, never simulates input.
+- Automatically detects:
+  1. In-Game 5v5 full team composition (my hero, 4 allies, 5 enemies) via port 2999
+  2. Champ Select my hero, teammates, and ARAM bench champions via LCU API
+  3. Loading screen 5v5 composition via LCU `/lol-gameflow/v1/session`
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+import psutil
+import requests
+import urllib3
+
+from .data_store import DataStore
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+log = logging.getLogger(__name__)
+
+LIVE_CLIENT_BASE = "https://127.0.0.1:2999/liveclientdata"
+_PORT_RE = re.compile(r"--app-port=(\d+)")
+_TOKEN_RE = re.compile(r"--remoting-auth-token=([^\s\"']+)")
+_LOCALE_RE = re.compile(r"--locale=([A-Za-z_]+)")
+_REGION_RE = re.compile(r"--region=([A-Za-z0-9_]+)")
+
+
+def _norm_riot_name(name: str | None) -> str:
+    if not name:
+        return ""
+    s = str(name).strip().lower()
+    return s.split("#", 1)[0].strip()
+
+
+class RiotLiveConnector:
+    """Polls local League game & client endpoints for live 5v5 team state."""
+
+    def __init__(self, store: DataStore) -> None:
+        self.store = store
+        self._session = requests.Session()
+        self._session.verify = False
+        self._lcu_auth: tuple[int, str] | None = None
+        self.client_locale: str = ""
+        self.client_region: str = ""
+        self.client_version: str = ""
+
+    # ------------------------------------------------------------------
+    # 1. Live Client Data API (In-Game port 2999)
+    # ------------------------------------------------------------------
+
+    def poll_live_client(self) -> dict[str, Any] | None:
+        """Query Riot's official Live Client Data API on 127.0.0.1:2999."""
+        try:
+            r_players = self._session.get(f"{LIVE_CLIENT_BASE}/playerlist", timeout=0.6)
+            if not r_players.ok:
+                return None
+            players = r_players.json()
+            if not isinstance(players, list) or not players:
+                return None
+        except Exception:
+            return None
+
+        active_name = ""
+        try:
+            r_active = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayername", timeout=0.5)
+            if r_active.ok:
+                val = r_active.json()
+                active_name = str(val) if val else ""
+        except Exception:
+            pass
+
+        active_norm = _norm_riot_name(active_name)
+        me_entry: dict[str, Any] | None = None
+        for p in players:
+            if not isinstance(p, dict):
+                continue
+            candidates = (
+                p.get("riotId"),
+                p.get("summonerName"),
+                p.get("riotIdGameName"),
+            )
+            if active_name and any(str(c or "").strip().lower() == active_name.strip().lower() for c in candidates):
+                me_entry = p
+                break
+            if active_norm and any(_norm_riot_name(str(c or "")) == active_norm for c in candidates):
+                me_entry = p
+                break
+
+        if me_entry is None:
+            me_entry = players[0]
+
+        my_team_code = me_entry.get("team", "ORDER")
+        my_hero_id = self._resolve_player_hero(me_entry)
+        ally_ids: list[str] = []
+        enemy_ids: list[str] = []
+
+        for p in players:
+            if not isinstance(p, dict) or p is me_entry:
+                continue
+            hid = self._resolve_player_hero(p)
+            if not hid:
+                continue
+            if p.get("team") == my_team_code:
+                ally_ids.append(hid)
+            else:
+                enemy_ids.append(hid)
+
+        return {
+            "connected": True,
+            "phase": "InGame",
+            "source": "LiveClient:2999",
+            "active_player": active_name or me_entry.get("riotId") or me_entry.get("summonerName") or "",
+            "my_hero_id": my_hero_id,
+            "ally_ids": ally_ids[:4],
+            "enemy_ids": enemy_ids[:5],
+            "bench_hero_ids": [],
+        }
+
+    def _resolve_player_hero(self, player: dict[str, Any]) -> str | None:
+        for field in ("rawChampionName", "championName"):
+            raw = player.get(field)
+            if raw:
+                hid = self.store.resolve_hero_id(str(raw))
+                if hid:
+                    return hid
+        return None
+
+    # ------------------------------------------------------------------
+    # 2. LCU Local API (Champ Select & Loading Screen)
+    # ------------------------------------------------------------------
+
+    def _find_lcu_credentials(self) -> tuple[int, str] | None:
+        if self._lcu_auth is not None:
+            return self._lcu_auth
+        try:
+            for proc in psutil.process_iter(["name", "cmdline"]):
+                name = (proc.info.get("name") or "").lower()
+                if name not in ("leagueclientux.exe", "leagueclientux"):
+                    continue
+                cmdline = " ".join(proc.info.get("cmdline") or [])
+                m_loc = _LOCALE_RE.search(cmdline)
+                m_reg = _REGION_RE.search(cmdline)
+                if m_loc:
+                    self.client_locale = m_loc.group(1)
+                if m_reg:
+                    self.client_region = m_reg.group(1)
+                m_port = _PORT_RE.search(cmdline)
+                m_tok = _TOKEN_RE.search(cmdline)
+                if m_port and m_tok:
+                    self._lcu_auth = (int(m_port.group(1)), m_tok.group(1))
+                    return self._lcu_auth
+        except Exception:
+            pass
+        return None
+
+    def _lcu_get(self, path: str) -> Any | None:
+        creds = self._find_lcu_credentials()
+        if not creds:
+            return None
+        port, token = creds
+        try:
+            r = self._session.get(
+                f"https://127.0.0.1:{port}{path}",
+                auth=("riot", token),
+                timeout=0.6,
+            )
+            if r.status_code in (401, 403):
+                self._lcu_auth = None
+                self.client_version = ""
+                return None
+            if not r.ok:
+                return None
+            return r.json()
+        except Exception:
+            self._lcu_auth = None
+            self.client_version = ""
+            return None
+
+    def _refresh_lcu_version(self) -> None:
+        if self.client_version or not self._lcu_auth:
+            return
+        ver = self._lcu_get("/lol-patch/v1/game-version")
+        if isinstance(ver, str) and ver.strip():
+            self.client_version = ver.strip()
+
+    def poll_lcu(self) -> dict[str, Any] | None:
+        """Query LCU Local API for ChampSelect or GameStart/InProgress."""
+        phase = self._lcu_get("/lol-gameflow/v1/gameflow-phase")
+        if not isinstance(phase, str):
+            return None
+
+        if phase == "ChampSelect":
+            sess = self._lcu_get("/lol-champ-select/v1/session")
+            if not isinstance(sess, dict):
+                return {"connected": True, "phase": phase, "source": "LCU", "my_hero_id": None,
+                        "ally_ids": [], "enemy_ids": [], "bench_hero_ids": []}
+            local_cell = sess.get("localPlayerCellId")
+            my_hero_id: str | None = None
+            ally_ids: list[str] = []
+            for member in sess.get("myTeam") or []:
+                if not isinstance(member, dict):
+                    continue
+                cid = member.get("championId") or member.get("championPickIntent") or 0
+                hid = self.store.resolve_hero_id(cid) if cid else None
+                if member.get("cellId") == local_cell:
+                    my_hero_id = hid
+                elif hid:
+                    ally_ids.append(hid)
+
+            bench_ids: list[str] = []
+            for b in sess.get("benchChampions") or []:
+                cid = b.get("championId") if isinstance(b, dict) else None
+                hid = self.store.resolve_hero_id(cid) if cid else None
+                if hid:
+                    bench_ids.append(hid)
+
+            return {
+                "connected": True,
+                "phase": "ChampSelect",
+                "source": "LCU",
+                "my_hero_id": my_hero_id,
+                "ally_ids": ally_ids[:4],
+                "enemy_ids": [],
+                "bench_hero_ids": bench_ids,
+            }
+
+        if phase in ("GameStart", "InProgress", "Reconnect"):
+            gf = self._lcu_get("/lol-gameflow/v1/session")
+            me_sum = self._lcu_get("/lol-summoner/v1/current-summoner")
+            my_puuid = (me_sum or {}).get("puuid") if isinstance(me_sum, dict) else None
+            my_sum_id = (me_sum or {}).get("summonerId") if isinstance(me_sum, dict) else None
+
+            gdata = (gf or {}).get("gameData") or {}
+            t1 = gdata.get("teamOne") or []
+            t2 = gdata.get("teamTwo") or []
+
+            def _is_me(entry: dict[str, Any]) -> bool:
+                if my_puuid and entry.get("puuid") == my_puuid:
+                    return True
+                if my_sum_id and entry.get("summonerId") == my_sum_id:
+                    return True
+                return False
+
+            in_t2 = any(isinstance(p, dict) and _is_me(p) for p in t2)
+            own_team, opp_team = (t2, t1) if in_t2 else (t1, t2)
+            my_hero_id = None
+            ally_ids = []
+            enemy_ids = []
+            for p in own_team:
+                if not isinstance(p, dict):
+                    continue
+                hid = self.store.resolve_hero_id(p.get("championId"))
+                if _is_me(p) and hid:
+                    my_hero_id = hid
+                elif hid:
+                    ally_ids.append(hid)
+            for p in opp_team:
+                if isinstance(p, dict):
+                    hid = self.store.resolve_hero_id(p.get("championId"))
+                    if hid:
+                        enemy_ids.append(hid)
+
+            if my_hero_id or ally_ids or enemy_ids:
+                return {
+                    "connected": True,
+                    "phase": phase,
+                    "source": "LCU",
+                    "my_hero_id": my_hero_id,
+                    "ally_ids": ally_ids[:4],
+                    "enemy_ids": enemy_ids[:5],
+                    "bench_hero_ids": [],
+                }
+
+        return {
+            "connected": True,
+            "phase": phase,
+            "source": "LCU",
+            "my_hero_id": None,
+            "ally_ids": [],
+            "enemy_ids": [],
+            "bench_hero_ids": [],
+        }
+
+    def poll(self) -> dict[str, Any]:
+        """Prefer LiveClient:2999 when in-game; fall back to LCU; else idle."""
+        self._find_lcu_credentials()
+        self._refresh_lcu_version()
+        live = self.poll_live_client()
+        if live and live.get("my_hero_id"):
+            live["locale"] = self.client_locale
+            live["region"] = self.client_region
+            live["client_version"] = self.client_version
+            return live
+        lcu = self.poll_lcu()
+        if lcu:
+            lcu["locale"] = self.client_locale
+            lcu["region"] = self.client_region
+            lcu["client_version"] = self.client_version
+            return lcu
+        return {
+            "connected": False,
+            "phase": "Offline",
+            "source": "none",
+            "locale": self.client_locale,
+            "region": self.client_region,
+            "client_version": self.client_version,
+            "my_hero_id": None,
+            "ally_ids": [],
+            "enemy_ids": [],
+            "bench_hero_ids": [],
+        }
