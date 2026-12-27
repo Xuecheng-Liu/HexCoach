@@ -17,11 +17,8 @@ from .item_tags import (
     ALL_BOOTS_IDS,
     BASE_BOOT_ID,
     CONSUMABLE_OR_TRINKET_IDS,
-    DEFENSE_ARMOR_IDS,
-    DEFENSE_MR_IDS,
     GW_ALL,
     GW_COMPLETED,
-    HP_STACK_IDS,
     STANDARD_BOOTS,
     classify_item_tags,
     conflicts_with_owned,
@@ -365,7 +362,6 @@ def recommend_items(
 
     picked_augs = [str(a) for a in (picked_augment_ids or []) if str(a) in store.augments]
     comp_ctx = analyze_team_comp(store, resolved_hero, ally_ids, enemy_ids, picked_augs, ui_lang=ui_lang)
-    allies_static: list[dict[str, Any]] = comp_ctx["allies"]
     enemies_static: list[dict[str, Any]] = comp_ctx["enemies"]
 
     is_live = bool(live_match and live_match.get("in_game"))

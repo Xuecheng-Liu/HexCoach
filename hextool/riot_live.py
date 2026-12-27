@@ -173,7 +173,8 @@ class RiotLiveConnector:
         hid = self._resolve_player_hero(player)
         if not hid:
             return None
-        scores_raw = player.get("scores") if isinstance(player.get("scores"), dict) else {}
+        raw_sc = player.get("scores")
+        scores_raw: dict[str, Any] = raw_sc if isinstance(raw_sc, dict) else {}
         items_out: list[dict[str, Any]] = []
         for it in player.get("items") or []:
             if not isinstance(it, dict) or it.get("itemID") is None:

@@ -12,13 +12,6 @@ from hextool.item_tags import conflicts_with_owned, get_exclusive_groups
 from hextool.riot_live import RiotLiveConnector
 
 
-@pytest.fixture(scope="module")
-def store() -> DataStore:
-    ds = DataStore()
-    ds.load_or_sync()
-    return ds
-
-
 def _mock_player(
     hero_alias: str,
     team: str,

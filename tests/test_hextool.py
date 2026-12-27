@@ -3,32 +3,34 @@
 from __future__ import annotations
 
 import io
-from PIL import Image, ImageDraw, ImageFont
+
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw, ImageFont
 
 from hextool.data_store import DataStore, parse_major_minor
 from hextool.recommender import analyze_team_comp, evaluate_choices, get_core_action_phrases, rank_bench_heroes
 from hextool.server import AppController, create_app
-from hextool.vision_watcher import AugmentNameMatcher, DEFAULT_BOXES_3, hit_test_card_slot
-from hextool.voice_engine import VoiceManager, stitch_wavs, text_hash
-
-
-@pytest.fixture(scope="module")
-def store() -> DataStore:
-    ds = DataStore()
-    ds.load_or_sync()
-    return ds
+from hextool.vision_watcher import DEFAULT_BOXES_3, AugmentNameMatcher, hit_test_card_slot
+from hextool.voice_engine import VoiceManager, text_hash
 
 
 def test_hero_and_augment_resolution(store: DataStore) -> None:
-    assert len(store.heroes) >= 165
-    assert len(store.augments) >= 230
+    assert len(store.heroes) >= 25
+    assert len(store.augments) >= 35
     wukong_id = store.resolve_hero_id("Wukong")
     assert wukong_id is not None
     assert store.resolve_hero_id("MonkeyKing") == wukong_id
     assert store.resolve_hero_id("game_character_displayname_MonkeyKing") == wukong_id
     assert store.resolve_hero_id("孙悟空") == wukong_id
+
+
+@pytest.mark.integration
+def test_full_dataset_resolution_integration() -> None:
+    ds = DataStore()
+    ds.load_or_sync()
+    assert len(ds.heroes) >= 165
+    assert len(ds.augments) >= 230
 
 
 def test_comp_diagnostics_and_synergy_conflict(store: DataStore) -> None:
@@ -212,7 +214,15 @@ def test_ocr_matcher_and_api_endpoints(store: DataStore) -> None:
     img = Image.new("RGB", (w, h), (16, 22, 32))
     draw = ImageDraw.Draw(img)
     font = None
-    for font_name in ("msyhbd.ttc", "msyh.ttc", "simhei.ttf", "arialbd.ttf"):
+    for font_name in (
+        "msyhbd.ttc",
+        "msyh.ttc",
+        "simhei.ttf",
+        "arialbd.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+    ):
         try:
             font = ImageFont.truetype(font_name, 28)
             break
@@ -221,7 +231,7 @@ def test_ocr_matcher_and_api_endpoints(store: DataStore) -> None:
     if font is None:
         font = ImageFont.load_default()
 
-    for (x0, y0, x1, y1), title in zip(DEFAULT_BOXES_3, ["泰坦的决意", "顶尖发明家", "返璞归真"]):
+    for (x0, y0, x1, y1), title in zip(DEFAULT_BOXES_3, ["泰坦的决意", "顶尖发明家", "返璞归真"], strict=True):
         cx, cy = int((x0 + x1) / 2 * w), int((y0 + y1) / 2 * h)
         bbox = draw.textbbox((0, 0), title, font=font)
         draw.text((cx - (bbox[2] - bbox[0]) // 2, cy - (bbox[3] - bbox[1]) // 2), title, fill=(245, 240, 225), font=font)

@@ -377,8 +377,8 @@ class DataStore:
 
         with ThreadPoolExecutor(max_workers=5) as pool:
             aux_futs = [pool.submit(_fetch_aux, t) for t in AUX_TARGETS]
-            for fut in as_completed(aux_futs):
-                res_name = fut.result()
+            for aux_fut in as_completed(aux_futs):
+                res_name = aux_fut.result()
                 if res_name:
                     updated_files.append(res_name)
 

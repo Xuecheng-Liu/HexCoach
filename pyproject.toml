@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hexcoach"
+version = "0.2.0"
+description = "Local zero-touch tactical assistant for League of Legends ARAM: Mayhem"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "python-multipart>=0.0.18",
+    "requests>=2.32.0",
+    "rapidfuzz>=3.10.0",
+    "numpy>=2.1.0",
+    "pillow>=11.0.0",
+    "mss>=10.0.0",
+    "opencv-python-headless>=4.10.0",
+    "rapidocr>=3.9.0",
+    "onnxruntime>=1.20.0",
+    "psutil>=6.1.0",
+]
+
+[project.optional-dependencies]
+audio = [
+    "imageio-ffmpeg>=0.5.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "httpx>=0.28.0",
+    "ruff>=0.9.0",
+    "mypy>=1.14.0",
+    "types-requests>=2.32.0",
+    "types-psutil>=6.1.0",
+    "bandit>=1.8.0",
+]
+
+[project.scripts]
+hexcoach = "hextool.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["hextool*"]
+
+[tool.setuptools.package-data]
+hextool = ["static/*", "static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["tts_engine", ".venv", "data_cache", "voices"]
+addopts = "--strict-markers -m 'not integration'"
+markers = [
+    "integration: tests requiring live network or real data_cache",
+]
+filterwarnings = [
+    "ignore:.*starlette\\.testclient.*is deprecated.*:Warning",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = ["tts_engine/index-tts", "tts_engine/gpt-sovits", "data_cache", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = ["E501", "B008"]
+
+[tool.mypy]
+python_version = "3.11"
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true
+ignore_missing_imports = true
+files = ["hextool"]
+
+[tool.coverage.run]
+source = ["hextool"]
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.bandit]
+exclude_dirs = ["tests", "tts_engine/index-tts", "tts_engine/gpt-sovits", ".venv"]

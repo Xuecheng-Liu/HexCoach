@@ -19,9 +19,9 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from hextool.ai_advisor import (  # noqa: E402
-    AIAdvisor,
     AUGMENT_ADVICE_SCHEMA,
     ITEM_ADVICE_SCHEMA,
+    AIAdvisor,
     _build_augment_system_prompt,
     _build_item_system_prompt,
 )

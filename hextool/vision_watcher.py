@@ -449,7 +449,7 @@ class AugmentVisionDetector:
         candidates: list[dict[str, Any]] = []
         raw_found: list[str] = []
         band_shards = 0
-        for box, txt, sc in zip(det_boxes, det_txts, det_scores or [1.0] * len(det_txts)):
+        for box, txt, sc in zip(det_boxes, det_txts, det_scores or [1.0] * len(det_txts), strict=False):
             t_str = str(txt).strip()
             if not t_str or float(sc) < 0.55:
                 continue
@@ -461,10 +461,10 @@ class AugmentVisionDetector:
             if not aid:
                 continue
             arr = np.asarray(box, dtype=np.float32) / scale
-            x_min = float(arr[:, 0].min()) + px0
-            y_min = float(arr[:, 1].min()) + py0
-            x_max = float(arr[:, 0].max()) + px0
-            y_max = float(arr[:, 1].max()) + py0
+            x_min = float(np.min(arr[:, 0])) + px0
+            y_min = float(np.min(arr[:, 1])) + py0
+            x_max = float(np.max(arr[:, 0])) + px0
+            y_max = float(np.max(arr[:, 1])) + py0
             candidates.append({
                 "aid": aid,
                 "text": t_str,

@@ -16,13 +16,6 @@ from hextool.data_store import DataStore
 from hextool.server import AppController, create_app
 
 
-@pytest.fixture(scope="module")
-def store() -> DataStore:
-    ds = DataStore()
-    ds.load_or_sync()
-    return ds
-
-
 def _wait_not_loading(advisor: AIAdvisor, kind: str = "item", timeout: float = 3.0) -> dict:
     deadline = time.time() + timeout
     while time.time() < deadline:
