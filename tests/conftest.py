@@ -31,7 +31,7 @@ def isolate_real_user_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     orig_ai_init = AIAdvisor.__init__
     orig_ctrl_init = AppController.__init__
 
-    def _patched_ai_init(self: AIAdvisor, config_path: Path, on_update=None) -> None:
+    def _patched_ai_init(self: AIAdvisor, config_path: Path, *args, **kwargs) -> None:
         cfg_p = Path(config_path)
         try:
             resolved = cfg_p.resolve()
@@ -39,10 +39,10 @@ def isolate_real_user_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
                 cfg_p = tmp_path / "isolated_ai_config.json"
         except OSError:
             pass
-        orig_ai_init(self, cfg_p, on_update=on_update)
+        orig_ai_init(self, cfg_p, *args, **kwargs)
 
-    def _patched_ctrl_init(self: AppController, store: DataStore, start_workers: bool = True) -> None:
-        orig_ctrl_init(self, store, start_workers=start_workers)
+    def _patched_ctrl_init(self: AppController, store: DataStore, *args, **kwargs) -> None:
+        orig_ctrl_init(self, store, *args, **kwargs)
         try:
             resolved = self.user_prefs_path.resolve()
             if resolved == REAL_USER_PREFS_PATH or resolved.parent == FIXTURE_DIR.resolve():

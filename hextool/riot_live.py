@@ -15,13 +15,10 @@ import logging
 import re
 from typing import Any
 
+import httpx
 import psutil
-import requests
-import urllib3
 
 from .data_store import DataStore
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +27,13 @@ _PORT_RE = re.compile(r"--app-port=(\d+)")
 _TOKEN_RE = re.compile(r"--remoting-auth-token=([^\s\"']+)")
 _LOCALE_RE = re.compile(r"--locale=([A-Za-z_]+)")
 _REGION_RE = re.compile(r"--region=([A-Za-z0-9_]+)")
+
+
+def _is_ok(resp: Any) -> bool:
+    val = getattr(resp, "is_success", None)
+    if isinstance(val, bool):
+        return val
+    return bool(getattr(resp, "ok", False))
 
 
 def _norm_riot_name(name: str | None) -> str:
@@ -44,12 +48,17 @@ class RiotLiveConnector:
 
     def __init__(self, store: DataStore) -> None:
         self.store = store
-        self._session = requests.Session()
-        self._session.verify = False
+        self._session = httpx.Client(verify=False, timeout=1.0)  # nosec B501  # Riot official localhost self-signed cert
         self._lcu_auth: tuple[int, str] | None = None
         self.client_locale: str = ""
         self.client_region: str = ""
         self.client_version: str = ""
+
+    def close(self) -> None:
+        try:
+            self._session.close()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # 1. Live Client Data API (In-Game port 2999)
@@ -59,12 +68,12 @@ class RiotLiveConnector:
         """Query Riot's official Live Client Data API on 127.0.0.1:2999."""
         try:
             r_players = self._session.get(f"{LIVE_CLIENT_BASE}/playerlist", timeout=0.6)
-            if not r_players.ok:
+            if not _is_ok(r_players):
                 return None
             players = r_players.json()
             if not isinstance(players, list) or not players:
                 return None
-        except Exception:
+        except (httpx.HTTPError, ValueError, OSError):
             return None
 
         active_name = ""
@@ -72,7 +81,7 @@ class RiotLiveConnector:
         active_level = 0
         try:
             r_active = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayer", timeout=0.5)
-            if r_active.ok:
+            if _is_ok(r_active):
                 adata = r_active.json()
                 if isinstance(adata, dict):
                     active_name = str(adata.get("riotId") or adata.get("summonerName") or "")
@@ -84,26 +93,26 @@ class RiotLiveConnector:
                         active_level = int(adata.get("level") or 0)
                     except (TypeError, ValueError):
                         active_level = 0
-        except Exception:
+        except (httpx.HTTPError, ValueError, OSError):
             pass
 
         game_time_sec = 0.0
         try:
             r_gs = self._session.get(f"{LIVE_CLIENT_BASE}/gamestats", timeout=0.4)
-            if r_gs.ok:
+            if _is_ok(r_gs):
                 gdata = r_gs.json()
                 if isinstance(gdata, dict):
                     game_time_sec = max(0.0, round(float(gdata.get("gameTime") or 0.0), 1))
-        except Exception:
+        except (httpx.HTTPError, ValueError, OSError):
             pass
 
         if not active_name:
             try:
                 r_active_name = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayername", timeout=0.5)
-                if r_active_name.ok:
+                if _is_ok(r_active_name):
                     val = r_active_name.json()
                     active_name = str(val) if val else ""
-            except Exception:
+            except (httpx.HTTPError, ValueError, OSError):
                 pass
 
         active_norm = _norm_riot_name(active_name)
@@ -239,7 +248,7 @@ class RiotLiveConnector:
                 if m_port and m_tok:
                     self._lcu_auth = (int(m_port.group(1)), m_tok.group(1))
                     return self._lcu_auth
-        except Exception:
+        except (psutil.Error, OSError):
             pass
         return None
 
@@ -258,10 +267,10 @@ class RiotLiveConnector:
                 self._lcu_auth = None
                 self.client_version = ""
                 return None
-            if not r.ok:
+            if not _is_ok(r):
                 return None
             return r.json()
-        except Exception:
+        except (httpx.HTTPError, ValueError, OSError):
             self._lcu_auth = None
             self.client_version = ""
             return None

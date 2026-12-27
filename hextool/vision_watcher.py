@@ -370,7 +370,7 @@ class AugmentVisionDetector:
             ).astype(np.int16)
             if self._last_thumb is not None and self._last_thumb.shape == thumb.shape:
                 diff = float(np.abs(thumb - self._last_thumb).mean())
-                if diff < 2.2:
+                if diff < 2.2 and not (0 < len(self.last_detection) < 3):
                     return {
                         "matched_ids": list(self.last_detection),
                         "raw_texts": list(self.last_raw_texts),

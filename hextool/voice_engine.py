@@ -7,7 +7,7 @@ Architecture:
   - `phrases/<sha1_12>.wav`  (exact full-sentence cache for previews / live synthesis)
 - During gameplay, HexCoach ONLY reads & stitches cached `.wav` files in <5ms (0% GPU / 0 MB VRAM).
 - One-click offline pack building invokes `tts_engine/build_pack.py` inside `tts_engine/index-tts`
-  via `uv run`, loads IndexTTS-2.5 (BF16) on RTX 4070 once, and exits cleanly when complete.
+  via `uv run`, loads IndexTTS-2.5 (BF16) on local GPU once, and exits cleanly when complete.
 - Optional live fallback (`allow_live=True`) wakes `tts_engine/live_server.py` (127.0.0.1:8766),
   which auto-shuts down after 120s of inactivity.
 """
@@ -717,7 +717,7 @@ class VoiceManager:
             if _is_within(act_wav, pdir_resolved) and act_wav.is_file() and act_wav.stat().st_size > 1024:
                 return act_wav.read_bytes()
 
-        # 4. Optional on-demand RTX 4070 synthesis (IndexTTS-2.5 voices only; GPT-SoVITS uses full offline pack)
+        # 4. Optional on-demand local GPU synthesis (IndexTTS-2.5 voices only; GPT-SoVITS uses full offline pack)
         if not allow_live or vinfo.get("engine") == "gpt_sovits":
             return None
 
@@ -920,7 +920,7 @@ class VoiceManager:
                 "stage": "starting",
                 "completed": 0,
                 "total": len(entries),
-                "current_text": "正在启动本地 RTX 4070 语音合成进程...",
+                "current_text": "正在启动本地 GPU 语音合成进程...",
                 "error": "",
                 "progress_path": str(progress_path),
             }

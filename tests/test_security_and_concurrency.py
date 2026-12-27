@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
-import requests
 from fastapi.testclient import TestClient
 
 from hextool.ai_advisor import MAX_CACHE_ENTRIES, AIAdvisor, validate_ai_base_url
@@ -41,6 +41,8 @@ def test_no_abba_deadlock_under_concurrent_snapshot_and_ai_cache_hits(
     def _fake_post(*args, **kwargs):
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
+        resp.status_code = 200
         resp.json.return_value = {
             "steps": [{
                 "type": "model_output",
@@ -55,7 +57,7 @@ def test_no_abba_deadlock_under_concurrent_snapshot_and_ai_cache_hits(
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
 
     # Seed both item and augment caches
     assert ctrl.ai_advisor.request_item_advice({"k": 1}, ["3036"]) is True

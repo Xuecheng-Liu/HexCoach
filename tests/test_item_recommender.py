@@ -60,12 +60,14 @@ def test_riot_live_parses_items_scores_dead_and_gold(store: DataStore, monkeypat
     def _fake_get(url: str, timeout: float = 0.6):
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
         if url.endswith("/playerlist"):
             resp.json.return_value = players
         elif url.endswith("/activeplayer"):
             resp.json.return_value = active_data
         else:
             resp.ok = False
+            resp.is_success = False
         return resp
 
     monkeypatch.setattr(conn._session, "get", _fake_get)

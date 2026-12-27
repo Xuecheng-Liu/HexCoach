@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
-import requests
 from fastapi.testclient import TestClient
 
 from hextool.ai_advisor import AIAdvisor, estimate_cost_usd
@@ -64,11 +64,13 @@ def test_gemini_interactions_payload_and_whitelist(tmp_path: Path, monkeypatch: 
 
     captured = {}
 
-    def _fake_post(url: str, headers: dict, json: dict, timeout: float):
+    def _fake_post(self, url: str, headers: dict, json: dict, timeout: float):
         captured["url"] = url
         captured["headers"] = headers
         captured["body"] = json
         resp = MagicMock()
+        resp.is_success = True
+        resp.status_code = 200
         resp.raise_for_status.return_value = None
         # Return an illegal hallucinated item ID (999999) to verify whitelist blocking!
         resp.json.return_value = {
@@ -85,7 +87,7 @@ def test_gemini_interactions_payload_and_whitelist(tmp_path: Path, monkeypatch: 
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
 
     submitted = adv.request_item_advice(
         context={"my_hero": "Jinx", "candidates": [{"id": "3036"}]},
@@ -138,10 +140,12 @@ def test_openai_compatible_augment_and_timeout_fallback(tmp_path: Path, monkeypa
         "api_key": "sk-test-1234",
     })
 
-    def _fake_openai_post(url: str, headers: dict, json: dict, timeout: float):
+    def _fake_openai_post(self, url: str, headers: dict, json: dict, timeout: float):
         assert url == "https://api.example.com/v1/chat/completions"
         assert headers["Authorization"] == "Bearer sk-test-1234"
         resp = MagicMock()
+        resp.is_success = True
+        resp.status_code = 200
         resp.raise_for_status.return_value = None
         resp.json.return_value = {
             "choices": [{
@@ -152,7 +156,7 @@ def test_openai_compatible_augment_and_timeout_fallback(tmp_path: Path, monkeypa
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_openai_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_openai_post)
     assert adv.request_augment_advice({"candidates": [{"augment_id": "1001"}]}, ["1001", "1002"]) is True
     st = _wait_not_loading(adv, "augment")
     assert st["status"] == "ready"
@@ -160,10 +164,10 @@ def test_openai_compatible_augment_and_timeout_fallback(tmp_path: Path, monkeypa
     assert st["data"]["card_notes"][0]["augment_id"] == "1001"
 
     # Simulate timeout -> degrades silently to error state without throwing
-    def _timeout_post(*args, **kwargs):
-        raise requests.Timeout("timed out")
+    def _timeout_post(self, *args, **kwargs):
+        raise httpx.TimeoutException("timed out")
 
-    monkeypatch.setattr(requests, "post", _timeout_post)
+    monkeypatch.setattr(httpx.Client, "post", _timeout_post)
     assert adv.request_item_advice({"x": 1}, ["3036"], force=True) is True
     st_err = _wait_not_loading(adv, "item")
     assert st_err["status"] == "error"
@@ -204,10 +208,12 @@ def test_cache_key_dedup_and_usage_tracking(tmp_path: Path, monkeypatch: pytest.
 
     calls = {"n": 0}
 
-    def _fake_post(url: str, headers: dict, json: dict, timeout: float):
+    def _fake_post(self, url: str, headers: dict, json: dict, timeout: float):
         calls["n"] += 1
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
+        resp.status_code = 200
         resp.json.return_value = {
             "usage": {"total_input_tokens": 500, "total_output_tokens": 120},
             "steps": [
@@ -222,7 +228,7 @@ def test_cache_key_dedup_and_usage_tracking(tmp_path: Path, monkeypatch: pytest.
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
 
     stable_key = {"hero": "222", "picked": [], "my_items": ["3031"]}
     assert adv.request_item_advice({"gold": 1200}, ["3036"], cache_key=stable_key) is True
@@ -414,6 +420,8 @@ def test_smart_augment_debounce_and_policy(store: DataStore, tmp_path: Path, mon
 
     # Picking >= 1 augment enables synergy check once per round
     ctrl.picked_augment_ids = [high_sample[3]]
+    ctrl.round_number += 1
+    ctrl.selection_active = False
     ctrl.ingest_detected_cards(high_sample[:2], now=20.0)
     ctrl.ingest_detected_cards(high_sample[:3], now=20.1)
     assert ctrl.flush_pending_ai_augments(now=20.5) is True
@@ -455,13 +463,14 @@ def test_ollama_native_chat_structured_schema_and_zero_cost(tmp_path: Path, monk
 
     captured = {}
 
-    def _fake_ollama_post(url: str, json: dict, timeout: float, headers: dict | None = None):
+    def _fake_ollama_post(self, url: str, json: dict, timeout: float, headers: dict | None = None):
         captured["url"] = url
         captured["body"] = json
         captured["headers"] = headers
         captured["timeout"] = timeout
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
         resp.status_code = 200
         resp.json.return_value = {
             "prompt_eval_count": 420,
@@ -472,7 +481,7 @@ def test_ollama_native_chat_structured_schema_and_zero_cost(tmp_path: Path, monk
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_ollama_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_ollama_post)
 
     assert adv.request_item_advice({"my_hero": "Jinx", "candidates": [{"id": "3036"}]}, ["3036", "3031"]) is True
     st = _wait_not_loading(adv, "item")
@@ -506,10 +515,11 @@ def test_ollama_non_thinking_model_and_400_retry(tmp_path: Path, monkeypatch: py
 
     seen_bodies: list[dict] = []
 
-    def _fake_post(url: str, json: dict, timeout: float):
+    def _fake_post(self, url: str, json: dict, timeout: float, headers: dict | None = None):
         seen_bodies.append(dict(json))
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
         resp.status_code = 200
         resp.json.return_value = {
             "prompt_eval_count": 100,
@@ -518,7 +528,7 @@ def test_ollama_non_thinking_model_and_400_retry(tmp_path: Path, monkeypatch: py
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
     assert adv.request_item_advice({"x": 1}, ["3036"]) is True
     assert _wait_not_loading(adv, "item")["status"] == "ready"
     assert "think" not in seen_bodies[0]
@@ -528,16 +538,18 @@ def test_ollama_non_thinking_model_and_400_retry(tmp_path: Path, monkeypatch: py
     seen_bodies.clear()
     call_idx = {"n": 0}
 
-    def _fake_retry_post(url: str, json: dict, timeout: float):
+    def _fake_retry_post(self, url: str, json: dict, timeout: float, headers: dict | None = None):
         call_idx["n"] += 1
         seen_bodies.append(dict(json))
         resp = MagicMock()
         if call_idx["n"] == 1:
             resp.ok = False
+            resp.is_success = False
             resp.status_code = 400
             resp.text = '{"error": "model does not support thinking"}'
             return resp
         resp.ok = True
+        resp.is_success = True
         resp.status_code = 200
         resp.json.return_value = {
             "prompt_eval_count": 120,
@@ -546,7 +558,7 @@ def test_ollama_non_thinking_model_and_400_retry(tmp_path: Path, monkeypatch: py
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_retry_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_retry_post)
     assert adv.request_item_advice({"x": 2}, ["3036"], force=True) is True
     st = _wait_not_loading(adv, "item")
     assert st["status"] == "ready"
@@ -570,12 +582,13 @@ def test_local_openai_compatible_no_key_schema_and_zero_cost(tmp_path: Path, mon
 
     captured = {}
 
-    def _fake_local_openai(url: str, headers: dict, json: dict, timeout: float):
+    def _fake_local_openai(self, url: str, headers: dict, json: dict, timeout: float):
         captured["url"] = url
         captured["headers"] = headers
         captured["body"] = json
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
         resp.status_code = 200
         resp.json.return_value = {
             "usage": {"prompt_tokens": 300, "completion_tokens": 80},
@@ -587,7 +600,7 @@ def test_local_openai_compatible_no_key_schema_and_zero_cost(tmp_path: Path, mon
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_local_openai)
+    monkeypatch.setattr(httpx.Client, "post", _fake_local_openai)
     assert adv.request_item_advice({"x": 1}, ["3036"]) is True
     st = _wait_not_loading(adv, "item")
     assert st["status"] == "ready"
@@ -597,25 +610,26 @@ def test_local_openai_compatible_no_key_schema_and_zero_cost(tmp_path: Path, mon
     assert adv.get_public_config()["usage"]["estimated_usd"] == 0.0
 
 
-def test_ollama_models_endpoint(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ollama_models_endpoint(store: DataStore, tmp_path: Path) -> None:
     app = create_app(store=store, start_workers=False)
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "http://127.0.0.1:11434/api/tags"
+        return httpx.Response(200, json={"models": [{"name": "qwen3:8b"}, {"name": "qwen2.5:7b"}]})
+
+    mock_client = httpx.Client(transport=httpx.MockTransport(_handler))
     app.state.controller.ai_advisor = AIAdvisor(
         config_path=tmp_path / "ai_config.json",
         on_update=app.state.controller._on_ai_update,
+        http_client=mock_client,
     )
-
-    def _fake_get(url: str, timeout: float):
-        assert url == "http://127.0.0.1:11434/api/tags"
-        resp = MagicMock()
-        resp.ok = True
-        resp.json.return_value = {"models": [{"name": "qwen3:8b"}, {"name": "qwen2.5:7b"}]}
-        return resp
-
-    monkeypatch.setattr(requests, "get", _fake_get)
-    client = TestClient(app)
-    r = client.get("/api/ai/ollama/models")
-    assert r.status_code == 200
-    assert r.json() == {"models": ["qwen3:8b", "qwen2.5:7b"]}
+    try:
+        client = TestClient(app)
+        r = client.get("/api/ai/ollama/models")
+        assert r.status_code == 200
+        assert r.json() == {"models": ["qwen3:8b", "qwen2.5:7b"]}
+    finally:
+        mock_client.close()
 
 
 def test_datastore_item_desc_and_grounded_payload(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -715,9 +729,11 @@ def test_post_validators_smart_trim_and_trace_logging(tmp_path: Path, monkeypatc
     adv = AIAdvisor(config_path=tmp_path / "ai_config.json")
     adv.update_config({"enabled": True, "provider": "gemini", "api_key": "SECRET_TRACE_KEY_XYZ"})
 
-    def _fake_post(url: str, headers: dict, json: dict, timeout: float):
+    def _fake_post(self, url: str, headers: dict, json: dict, timeout: float):
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
+        resp.status_code = 200
         resp.json.return_value = {
             "steps": [{
                 "type": "model_output",
@@ -729,7 +745,7 @@ def test_post_validators_smart_trim_and_trace_logging(tmp_path: Path, monkeypatc
         }
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
     assert adv.request_item_advice(ad_ctx, ["6333"]) is True
     assert _wait_not_loading(adv, "item")["status"] == "ready"
     trace_file = tmp_path / "ai_traces.jsonl"
@@ -745,13 +761,15 @@ def test_post_validators_smart_trim_and_trace_logging(tmp_path: Path, monkeypatc
 def test_ollama_warmup_unload_and_champ_select_hook(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[str, dict]] = []
 
-    def _fake_post(url: str, json: dict, timeout: float):
+    def _fake_post(self, url: str, json: dict, timeout: float):
         calls.append((url, dict(json)))
         resp = MagicMock()
         resp.ok = True
+        resp.is_success = True
+        resp.status_code = 200
         return resp
 
-    monkeypatch.setattr(requests, "post", _fake_post)
+    monkeypatch.setattr(httpx.Client, "post", _fake_post)
 
     ctrl = AppController(store=store, start_workers=False)
     ctrl.ai_advisor = AIAdvisor(config_path=tmp_path / "ai_config.json", on_update=ctrl._on_ai_update)
