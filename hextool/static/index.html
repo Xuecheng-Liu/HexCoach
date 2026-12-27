@@ -34,7 +34,7 @@
           <span id="btnTestVoiceAvatar" class="voice-btn-avatar-slot"></span><span data-i18n="btn_test_voice">🔊 试听/激活语音</span>
         </button>
 
-        <button class="btn btn-ghost" id="btnAiSettings" data-i18n-title="btn_ai_title" title="配置可选云端模型 API 异步参谋（0 本地显存占用）">
+        <button class="btn btn-ghost" id="btnAiSettings" data-i18n-title="btn_ai_title" title="配置本地 Ollama 或可选云端模型异步参谋">
           <span class="dot" id="aiStatusDot"></span>
           <span data-i18n="btn_ai">🤖 AI 参谋</span>
         </button>
@@ -147,7 +147,7 @@
             <span id="liveSelectionBadge" class="live-sel-pill" data-i18n="sel_idle">待命</span>
           </div>
           <div class="aug-arena-actions">
-            <button class="btn-chip hidden" id="btnAiAnalyzeAugs" data-i18n="btn_ai_aug" data-i18n-title="btn_ai_aug_title" title="用云端 AI 复核当前三张卡的机制联动与新卡价值">🤖 AI 复核海克斯</button>
+            <button class="btn-chip hidden" id="btnAiAnalyzeAugs" data-i18n="btn_ai_aug" data-i18n-title="btn_ai_aug_title" title="用 AI 参谋复核当前三张卡的机制联动与新卡价值">🤖 AI 复核海克斯</button>
             <button class="btn-chip" id="btnEditAllChoices" data-i18n="btn_edit_choices">✏️ 手动换卡</button>
           </div>
         </div>
@@ -209,7 +209,7 @@
               <span class="advisor-style-pill" id="itemLockedStyle"></span>
             </div>
             <div class="advisor-head-actions">
-              <button class="btn-chip" id="btnAiAnalyzeItems" data-i18n="btn_ai_items" data-i18n-title="btn_ai_items_title" title="立即调用云端 AI 复核当前局势与出装（不消耗显存）">🤖 AI 复核</button>
+              <button class="btn-chip" id="btnAiAnalyzeItems" data-i18n="btn_ai_items" data-i18n-title="btn_ai_items_title" title="立即调用 AI 参谋复核当前局势与出装">🤖 AI 复核</button>
               <span class="sub-hint" id="heroBaseStatsHint"></span>
             </div>
           </div>
@@ -271,24 +271,25 @@
   <div class="modal-backdrop hidden" id="aiModal">
     <div class="modal-box ai-modal-box">
       <div class="modal-header">
-        <h3 data-i18n="ai_modal_title">🤖 云端 AI 参谋设置（0 本地显存占用）</h3>
+        <h3 data-i18n="ai_modal_title">🤖 AI 战术参谋设置（本地 Ollama / 云端 API）</h3>
         <button class="modal-close" id="btnCloseAiModal">✕</button>
       </div>
       <div class="ai-modal-body">
         <p class="ai-modal-intro" data-i18n-html="ai_modal_intro">
-          统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。
+          统计引擎永远作为第一响应主干。开启后，AI 模型（支持本地 Ollama 离线免 Key 或云端 API）仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。
         </p>
 
         <label class="ai-switch-row">
           <input type="checkbox" id="chkAiEnabled" />
-          <span data-i18n="ai_enable_label">启用云端 AI 异步战术参谋</span>
+          <span data-i18n="ai_enable_label">启用 AI 异步战术参谋</span>
         </label>
 
         <div class="ai-form-grid">
           <label class="ai-field">
             <span data-i18n="ai_provider_label">接口协议 (Provider)</span>
             <select id="selAiProvider" class="search-input">
-              <option value="gemini" data-i18n="ai_provider_gemini">Google Gemini (推荐 · Interactions API)</option>
+              <option value="ollama" data-i18n="ai_provider_ollama">本地 Ollama (离线免 Key · 本地显存推理)</option>
+              <option value="gemini" data-i18n="ai_provider_gemini">Google Gemini (Interactions API)</option>
               <option value="openai_compatible" data-i18n="ai_provider_openai">OpenAI 兼容 (DeepSeek / OpenAI / 中转)</option>
             </select>
           </label>
@@ -318,7 +319,7 @@
           </select>
         </label>
 
-        <label class="ai-field">
+        <label class="ai-field" id="aiKeyField">
           <span data-i18n-html="ai_key_label">API Key（仅保存在本地 <code>data_cache/ai_config.json</code>，已加入 .gitignore）</span>
           <div class="ai-key-row">
             <input type="password" id="inpAiApiKey" class="search-input" data-i18n-placeholder="ai_key_placeholder" placeholder="粘贴你的 API Key（留空则保留已保存的 Key）" autocomplete="new-password" />
@@ -339,6 +340,6 @@
   </div>
 
   <div class="toast hidden" id="toastBox"></div>
-  <script src="/static/app.js?v=ux2"></script>
+  <script src="/static/app.js?v=ux3"></script>
 </body>
 </html>

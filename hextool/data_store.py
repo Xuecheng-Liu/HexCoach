@@ -618,6 +618,8 @@ class DataStore:
             name_my = cm.get("name") or name_cn
             name_tw = ct.get("name") or name_my
             name_en = ce.get("name") or name_cn
+            desc_cn = _clean_tooltip(str(cc.get("description") or cm.get("description") or ct.get("description") or ""))
+            desc_en = _clean_tooltip(str(ce.get("description") or ""))
 
             price_total = int(ri.get("total") or ce.get("priceTotal") or 0)
             price_combine = int(ce.get("price") or 0)
@@ -653,6 +655,8 @@ class DataStore:
                 "name_my": str(name_my),
                 "name_tw": str(name_tw),
                 "name_en": str(name_en),
+                "desc_cn": desc_cn,
+                "desc_en": desc_en,
                 "price_total": price_total,
                 "price_combine": price_combine,
                 "from_ids": from_ids,

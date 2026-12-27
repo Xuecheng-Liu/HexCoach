@@ -38,7 +38,7 @@ const I18N = {
     btn_test_voice: "🔊 试听/激活语音",
     btn_test_voice_title: "点击一次解锁浏览器自动语音播报并试听当前指令",
     btn_ai: "🤖 AI 参谋",
-    btn_ai_title: "配置可选云端模型 API 异步参谋（0 本地显存占用）",
+    btn_ai_title: "配置本地 Ollama 或可选云端模型异步参谋",
     btn_sync: "🔄 检查更新",
     btn_sync_title: "极速检查上游最新统计快照与多语种词库（按住 Shift 点击可强制全量重下）",
     btn_scan: "📷 立即扫屏",
@@ -83,7 +83,7 @@ const I18N = {
     aug_arena_head: "◆ 海克斯三选一",
     sel_idle: "待命",
     btn_ai_aug: "🤖 AI 复核海克斯",
-    btn_ai_aug_title: "用云端 AI 复核当前三张卡的机制联动与新卡价值",
+    btn_ai_aug_title: "用 AI 参谋复核当前三张卡的机制联动与新卡价值",
     btn_edit_choices: "✏️ 手动换卡",
     ally_badge: "己方阵容 MY TEAM",
     btn_clear_picked: "重置已拿海克斯",
@@ -97,7 +97,7 @@ const I18N = {
     item_mode_offline: "离线推演",
     item_mode_live: "🟢 局内实时 2999",
     btn_ai_items: "🤖 AI 复核",
-    btn_ai_items_title: "立即调用云端 AI 复核当前局势与出装（不消耗显存）",
+    btn_ai_items_title: "立即调用 AI 参谋复核当前局势与出装",
     core_routes_label: "主流核心三件套骨架",
     pools_head: "🏆 本英雄在当前阵容下的最强海克斯池（免费刷卡追梦目标）",
     pools_hint: "已计入当前双方 10 人阵容修正分",
@@ -107,13 +107,15 @@ const I18N = {
     rarity_silver: "白银 Silver",
     rarity_gold: "黄金 Gold",
     rarity_prismatic: "棱彩 Prismatic",
-    ai_modal_title: "🤖 云端 AI 参谋设置（0 本地显存占用）",
+    ai_modal_title: "🤖 AI 战术参谋设置（本地 Ollama / 云端 API）",
     ai_modal_intro:
-      "统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。",
-    ai_enable_label: "启用云端 AI 异步战术参谋",
+      "统计引擎永远作为第一响应主干。开启后，AI 模型（支持本地 Ollama 离线免 Key 或云端 API）仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。",
+    ai_enable_label: "启用 AI 异步战术参谋",
     ai_provider_label: "接口协议 (Provider)",
-    ai_provider_gemini: "Google Gemini (推荐 · Interactions API)",
+    ai_provider_ollama: "本地 Ollama (离线免 Key · 本地显存推理)",
+    ai_provider_gemini: "Google Gemini (Interactions API)",
     ai_provider_openai: "OpenAI 兼容 (DeepSeek / OpenAI / 中转)",
+    ai_local_no_key: "本地 Ollama 模式无需 API Key（费用 $0）",
     ai_preset_label: "推荐模型预设",
     ai_model_label: "模型 ID (Model)",
     ai_base_url_label: "Base URL（留空使用官方默认）",
@@ -169,12 +171,12 @@ const I18N = {
     ai_review_err: "⚠️ AI 暂未响应（已自动回落纯统计引擎）：",
     ai_override_fmt: "建议调整为主推 ID {id}",
     ai_override_pick: "建议改出",
-    ai_testing: "⏳ 正在测试云端模型连通性...",
+    ai_testing: "⏳ 正在测试模型连通性...",
     ai_test_ok: "✅ 连接成功！{m} · 延迟 {ms}ms · {msg}",
     ai_test_err: "❌ {msg}",
     ai_saved_on: "🤖 AI 参谋已保存并启用！",
     ai_saved: "AI 参谋配置已保存",
-    ai_submitted: "🤖 已提交云端 AI 异步分析，稍候 1~2 秒刷新结果",
+    ai_submitted: "🤖 已提交 AI 异步分析，稍候 1~3 秒刷新结果",
     pool_pris: "棱彩 Prismatic Top 5",
     pool_gold: "黄金 Gold Top 5",
     pool_silv: "白银 Silver Top 5",
@@ -201,7 +203,7 @@ const I18N = {
     btn_test_voice: "🔊 Test Voice",
     btn_test_voice_title: "Click once to unlock browser voice callouts and test current cue",
     btn_ai: "🤖 AI Advisor",
-    btn_ai_title: "Configure optional Cloud LLM tactical advisor (0 local VRAM)",
+    btn_ai_title: "Configure local Ollama or optional Cloud LLM tactical advisor",
     btn_sync: "🔄 Check Updates",
     btn_sync_title: "Incrementally check latest stats & i18n data (Shift+click for force sync)",
     btn_scan: "📷 Scan Screen",
@@ -246,7 +248,7 @@ const I18N = {
     aug_arena_head: "◆ Augment Selection",
     sel_idle: "Standby",
     btn_ai_aug: "🤖 AI Check Augments",
-    btn_ai_aug_title: "Ask Cloud AI to spot hidden synergies & Day-1 new augment value",
+    btn_ai_aug_title: "Ask AI advisor to spot hidden synergies & Day-1 new augment value",
     btn_edit_choices: "✏️ Swap Card",
     ally_badge: "MY TEAM",
     btn_clear_picked: "Reset Augments",
@@ -260,7 +262,7 @@ const I18N = {
     item_mode_offline: "Offline Sim",
     item_mode_live: "🟢 Live 2999",
     btn_ai_items: "🤖 AI Review",
-    btn_ai_items_title: "Ask Cloud AI to review live threats & item build (0 VRAM)",
+    btn_ai_items_title: "Ask AI advisor to review live threats & item build",
     core_routes_label: "Core 3-Item Routes",
     pools_head: "🏆 Top Augments Pool for Current Matchup (Reroll Targets)",
     pools_hint: "Includes 5v5 team-comp modifiers",
@@ -270,13 +272,15 @@ const I18N = {
     rarity_silver: "Silver",
     rarity_gold: "Gold",
     rarity_prismatic: "Prismatic",
-    ai_modal_title: "🤖 Cloud AI Advisor Settings (0 Local VRAM)",
+    ai_modal_title: "🤖 AI Tactical Advisor Settings (Local Ollama / Cloud API)",
     ai_modal_intro:
-      "The statistical engine always responds first. When enabled, the cloud model asynchronously runs on <strong>game start / new augment / death (≥90s cooldown + completed item change) / new or low-sample augments</strong>.",
-    ai_enable_label: "Enable Cloud AI Async Tactical Advisor",
+      "The statistical engine always responds first. When enabled, the AI model (local Ollama with no API key or cloud API) asynchronously runs on <strong>game start / new augment / death (≥90s cooldown + completed item change) / new or low-sample augments</strong>.",
+    ai_enable_label: "Enable AI Async Tactical Advisor",
     ai_provider_label: "Provider",
-    ai_provider_gemini: "Google Gemini (Recommended · Interactions API)",
+    ai_provider_ollama: "Local Ollama (Offline · No API Key · Local VRAM)",
+    ai_provider_gemini: "Google Gemini (Interactions API)",
     ai_provider_openai: "OpenAI-Compatible (DeepSeek / OpenAI / Proxy)",
+    ai_local_no_key: "Local Ollama does not require an API Key ($0 cost)",
     ai_preset_label: "Model Preset",
     ai_model_label: "Model ID",
     ai_base_url_label: "Base URL (leave blank for default)",
@@ -332,12 +336,12 @@ const I18N = {
     ai_review_err: "⚠️ AI unavailable (using statistical engine): ",
     ai_override_fmt: "Suggests item ID {id}",
     ai_override_pick: "Switch to",
-    ai_testing: "⏳ Testing cloud connection...",
+    ai_testing: "⏳ Testing model connection...",
     ai_test_ok: "✅ Connected! {m} · {ms}ms · {msg}",
     ai_test_err: "❌ {msg}",
     ai_saved_on: "🤖 AI Advisor saved & enabled!",
     ai_saved: "AI Advisor settings saved",
-    ai_submitted: "🤖 Cloud AI analysis queued (~1–2s)",
+    ai_submitted: "🤖 AI analysis queued (~1–3s)",
     pool_pris: "Prismatic Top 5",
     pool_gold: "Gold Top 5",
     pool_silv: "Silver Top 5",
@@ -1475,22 +1479,81 @@ function renderAiUsageStats(usage, monthly = null) {
   el.textContent = lines.join("\n");
 }
 
+function updateAiKeyFieldVisibility(provider, cfg = state.aiConfig) {
+  const keyField = document.getElementById("aiKeyField");
+  const hintEl = document.getElementById("aiKeyStatusHint");
+  const isOllama = provider === "ollama";
+  if (keyField) {
+    keyField.style.opacity = isOllama ? "0.55" : "";
+  }
+  const keyInp = document.getElementById("inpAiApiKey");
+  const clearBtn = document.getElementById("btnAiClearKey");
+  if (keyInp) keyInp.disabled = isOllama;
+  if (clearBtn) clearBtn.disabled = isOllama;
+  if (hintEl) {
+    if (isOllama) {
+      hintEl.textContent = t("ai_local_no_key");
+    } else if (cfg?.has_api_key) {
+      hintEl.textContent =
+        state.uiLang === "en"
+          ? `✅ Saved key: ${cfg.api_key_masked} (local only, gitignored)`
+          : `✅ 已保存 Key：${cfg.api_key_masked}（仅存于本地，不上传 Git）`;
+    } else {
+      hintEl.textContent = t("ai_no_key");
+    }
+  }
+}
+
+async function refreshOllamaModels(currentModel = "") {
+  const baseUrl = (document.getElementById("inpAiBaseUrl")?.value || "").trim();
+  try {
+    const qs = baseUrl ? `?base_url=${encodeURIComponent(baseUrl)}` : "";
+    const resp = await fetch(`/api/ai/ollama/models${qs}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const installed = Array.isArray(data?.models) ? data.models : [];
+    if (!installed.length) return;
+    if (document.getElementById("selAiProvider")?.value !== "ollama") return;
+    const presets = state.aiConfig?.presets?.ollama || ["qwen3:8b", "qwen3.5:9b", "qwen2.5:7b"];
+    const merged = [...installed, ...presets.filter((m) => !installed.includes(m))];
+    const sel = document.getElementById("selAiModelPreset");
+    if (!sel) return;
+    sel.innerHTML = merged
+      .map((m) => {
+        const tag = installed.includes(m) ? " (installed)" : "";
+        return `<option value="${escapeHtml(m)}">${escapeHtml(m + tag)}</option>`;
+      })
+      .join("");
+    const target = currentModel || document.getElementById("inpAiModel")?.value || installed[0];
+    if (merged.includes(target)) {
+      sel.value = target;
+    }
+  } catch (_) {
+    // ignore unreachable local Ollama during modal open
+  }
+}
+
 function populateAiModelPresets(provider, currentModel = "") {
   const presets = state.aiConfig?.presets || {
+    ollama: ["qwen3:8b", "qwen3.5:9b", "qwen2.5:7b"],
     gemini: ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-neon"],
     openai_compatible: ["deepseek-chat", "gpt-4o-mini"],
   };
-  const list = presets[provider] || presets.gemini || [];
+  const list = presets[provider] || presets.ollama || presets.gemini || [];
   const sel = document.getElementById("selAiModelPreset");
   sel.innerHTML = list.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
   if (list.includes(currentModel)) {
     sel.value = currentModel;
   }
   const baseInp = document.getElementById("inpAiBaseUrl");
-  baseInp.placeholder =
-    provider === "gemini"
-      ? "留空默认 https://generativelanguage.googleapis.com/v1beta"
-      : "例如 https://api.deepseek.com/v1 或 https://api.openai.com/v1";
+  if (provider === "ollama") {
+    baseInp.placeholder = "留空默认 http://127.0.0.1:11434";
+  } else if (provider === "gemini") {
+    baseInp.placeholder = "留空默认 https://generativelanguage.googleapis.com/v1beta";
+  } else {
+    baseInp.placeholder = "例如 https://api.deepseek.com/v1 或 http://127.0.0.1:1234/v1";
+  }
+  updateAiKeyFieldVisibility(provider);
 }
 
 async function openAiModal() {
@@ -1501,19 +1564,19 @@ async function openAiModal() {
     const resp = await fetch("/api/ai/config");
     const cfg = await resp.json();
     state.aiConfig = cfg;
+    const provider = cfg.provider || "gemini";
     document.getElementById("chkAiEnabled").checked = Boolean(cfg.enabled);
-    document.getElementById("selAiProvider").value = cfg.provider || "gemini";
-    populateAiModelPresets(cfg.provider || "gemini", cfg.model || "");
-    document.getElementById("inpAiModel").value = cfg.model || "gemini-3.5-flash-lite";
+    document.getElementById("selAiProvider").value = provider;
+    populateAiModelPresets(provider, cfg.model || "");
+    document.getElementById("inpAiModel").value = cfg.model || (provider === "ollama" ? "qwen3:8b" : "gemini-3.5-flash-lite");
     document.getElementById("inpAiBaseUrl").value = cfg.base_url || "";
     const augModeSel = document.getElementById("selAiAugmentMode");
     if (augModeSel) augModeSel.value = cfg.augment_auto_mode || "smart";
     renderAiUsageStats(cfg.usage || {}, cfg.monthly_usage || null);
-    document.getElementById("aiKeyStatusHint").textContent = cfg.has_api_key
-      ? (state.uiLang === "en"
-          ? `✅ Saved key: ${cfg.api_key_masked} (local only, gitignored)`
-          : `✅ 已保存 Key：${cfg.api_key_masked}（仅存于本地，不上传 Git）`)
-      : t("ai_no_key");
+    updateAiKeyFieldVisibility(provider, cfg);
+    if (provider === "ollama") {
+      refreshOllamaModels(cfg.model || "");
+    }
   } catch (err) {
     showToast(`${err.message}`);
   }
@@ -2024,6 +2087,9 @@ async function init() {
     populateAiModelPresets(provider, "");
     const firstPreset = document.getElementById("selAiModelPreset").value;
     if (firstPreset) document.getElementById("inpAiModel").value = firstPreset;
+    if (provider === "ollama") {
+      refreshOllamaModels(firstPreset || "");
+    }
   });
   document.getElementById("selAiModelPreset").addEventListener("change", (e) => {
     document.getElementById("inpAiModel").value = e.target.value;

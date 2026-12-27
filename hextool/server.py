@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from .ai_advisor import AIAdvisor
 from .data_store import DataStore
 from .item_recommender import recommend_items
+from .item_tags import classify_item_tags, estimate_item_profile
 from .recommender import evaluate_choices, rank_bench_heroes
 from .riot_live import RiotLiveConnector
 from .vision_watcher import (
@@ -52,6 +53,51 @@ AI_AUG_DEBOUNCE_2CARDS_SEC = 0.90
 AI_AUG_MIN_COOLDOWN_SEC = 15.0
 AI_AUG_LOW_SAMPLE_THRESHOLD = 300
 LIVE_MISS_CLEAR_THRESHOLD = 3
+OLLAMA_IDLE_UNLOAD_SEC = 600.0
+
+_ITEM_TAG_ZH: dict[str, str] = {
+    "grievous_wounds": "重伤",
+    "anti_shield": "破盾",
+    "armor_pen_pct": "百分比护穿",
+    "magic_pen_pct": "百分比法穿",
+    "anti_tank_hp": "打坦",
+    "defense_armor": "护甲",
+    "defense_mr": "魔抗",
+    "anti_burst": "抗爆发",
+    "hp_stack": "生命值",
+    "sustain_shield": "续航/护盾",
+    "enchanter": "辅助增益",
+    "crit": "暴击",
+    "on_hit": "特效",
+    "ad_offense": "物理",
+    "ap_offense": "法强",
+    "lethality": "穿甲",
+    "tank": "坦克",
+}
+_ITEM_TAG_EN: dict[str, str] = {
+    "grievous_wounds": "GW",
+    "anti_shield": "Anti-Shield",
+    "armor_pen_pct": "%ArmorPen",
+    "magic_pen_pct": "%MagicPen",
+    "anti_tank_hp": "Anti-Tank",
+    "defense_armor": "Armor",
+    "defense_mr": "MR",
+    "anti_burst": "Anti-Burst",
+    "hp_stack": "HP",
+    "sustain_shield": "Sustain/Shield",
+    "enchanter": "Enchanter",
+    "crit": "Crit",
+    "on_hit": "On-Hit",
+    "ad_offense": "AD",
+    "ap_offense": "AP",
+    "lethality": "Lethality",
+    "tank": "Tank",
+}
+_ITEM_TAG_PRIORITY: tuple[str, ...] = (
+    "anti_burst", "grievous_wounds", "anti_shield", "armor_pen_pct", "magic_pen_pct",
+    "anti_tank_hp", "defense_mr", "defense_armor", "sustain_shield", "crit", "on_hit",
+    "lethality", "tank", "hp_stack", "enchanter", "ad_offense", "ap_offense",
+)
 
 
 class UpdateStateRequest(BaseModel):
@@ -222,6 +268,8 @@ class AppController:
         self._pending_aug_ai: dict[str, Any] | None = None
         self._aug_ai_round_calls: dict[int, int] = {}
         self._last_aug_ai_call_at: float = 0.0
+        self._idle_since: float = 0.0
+        self._ollama_unloaded: bool = False
         self.version: int = 1
         self._cached_eval: dict[str, Any] | None = None
 
@@ -346,6 +394,69 @@ class AppController:
             enemies_items,
         )
 
+    @staticmethod
+    def _format_hero_profile(hero: dict[str, Any], is_en: bool) -> str:
+        tags = set(hero.get("tags") or [])
+        dmg_raw = str(hero.get("damage_type") or "Mixed")
+        is_melee = bool(hero.get("is_melee"))
+        if is_en:
+            range_lbl = "Melee" if is_melee else "Ranged"
+            dmg_lbl = {"AD": "Physical(AD)", "AP": "Magic(AP)", "Mixed": "Mixed"}.get(dmg_raw, dmg_raw)
+            role_order = (("tank", "Tank"), ("bruiser", "Bruiser"), ("marksman", "Marksman"), ("assassin", "Assassin"), ("mage", "Mage"), ("enchanter", "Enchanter"))
+            roles = [lbl for k, lbl in role_order if k in tags]
+            if not roles and "squishy" in tags:
+                roles.append("Squishy")
+            return f"{range_lbl} · {dmg_lbl}" + (f" · {'/'.join(roles[:2])}" if roles else "")
+        range_lbl = "近战" if is_melee else "远程"
+        dmg_lbl = {"AD": "物理(AD)", "AP": "魔法(AP)", "Mixed": "混合"}.get(dmg_raw, dmg_raw)
+        role_order = (("tank", "坦克"), ("bruiser", "战士"), ("marksman", "射手"), ("assassin", "刺客"), ("mage", "法师"), ("enchanter", "软辅"))
+        roles = [lbl for k, lbl in role_order if k in tags]
+        if "frontline" in tags and len(roles) < 2:
+            roles.append("前排")
+        elif "squishy" in tags and len(roles) < 2:
+            roles.append("脆皮")
+        return f"{range_lbl} · {dmg_lbl}" + (f" · {'/'.join(roles[:2])}" if roles else "")
+
+    def _infer_live_player_build(self, player: dict[str, Any], hero: dict[str, Any]) -> str:
+        ad = ap = armor = mr = hp = 0.0
+        for raw in player.get("items") or []:
+            iid = str(raw.get("id") or "")
+            if not iid:
+                continue
+            prof = estimate_item_profile(self.store.resolve_item(iid))
+            ad += prof["ad"]
+            ap += prof["ap"]
+            armor += prof["armor"]
+            mr += prof["mr"]
+            hp += prof["hp"]
+        if ap >= ad + 0.8 and ap >= 1.2:
+            return "AP"
+        if ad >= ap + 0.8 and ad >= 1.2:
+            return "AD"
+        if (armor + mr + hp) >= 2.2 and max(ad, ap) < 1.2:
+            return "Tank"
+        return str(hero.get("damage_type") or "Mixed")
+
+    def _count_frontline(self, hero_ids: list[str]) -> int:
+        count = 0
+        for hid in hero_ids:
+            h = self.store.heroes.get(str(hid)) or {}
+            if "frontline" in (h.get("tags") or ()):
+                count += 1
+        return count
+
+    @staticmethod
+    def _format_item_tags(item_meta: dict[str, Any], is_en: bool) -> list[str]:
+        raw_tags = classify_item_tags(item_meta)
+        labels = _ITEM_TAG_EN if is_en else _ITEM_TAG_ZH
+        out: list[str] = []
+        for k in _ITEM_TAG_PRIORITY:
+            if k in raw_tags and k in labels:
+                out.append(labels[k])
+                if len(out) >= 4:
+                    break
+        return out
+
     def build_ai_item_payload(self) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
         """Assemble compact grounded match context, legal IDs, and stable cache key for AI item review."""
         with self._lock:
@@ -359,6 +470,8 @@ class AppController:
             raw_candidates = ia.get("ai_candidates") or []
             live = self.live_match
             my_hero_id = self.my_hero_id
+            ally_ids = list(self.ally_ids)
+            enemy_ids = list(self.enemy_ids)
             picked_ids = list(self.picked_augment_ids)
             is_en = self.ui_lang == "en"
             eff_loc = "en_US" if is_en else self.client_locale
@@ -376,12 +489,23 @@ class AppController:
             cid = c.get("id")
             if not cid:
                 continue
+            item_meta = self.store.resolve_item(str(cid))
             item_entry: dict[str, Any] = {
                 "id": str(cid),
                 "name": c.get("name") or "",
                 "price": c.get("price") or 0,
                 "wr": c.get("win_rate"),
             }
+            item_tags = self._format_item_tags(item_meta, is_en)
+            if item_tags:
+                item_entry["tags"] = item_tags
+            item_desc = (
+                (item_meta.get("desc_en") or item_meta.get("desc_cn") or "")
+                if is_en
+                else (item_meta.get("desc_cn") or item_meta.get("desc_en") or "")
+            )[:120]
+            if item_desc:
+                item_entry["desc"] = item_desc
             if c.get("is_destiny"):
                 item_entry["destiny"] = c.get("destiny_augment") or True
             reasons = list(c.get("reasons") or [])[:2]
@@ -391,6 +515,7 @@ class AppController:
 
         live_allies_summary = []
         live_enemies_summary = []
+        fed_candidates: list[tuple[float, dict[str, Any]]] = []
         my_completed: tuple[str, ...] = ()
         ally_key_items: list[tuple[str, list[str]]] = []
         enemy_key_items: list[tuple[str, list[str]]] = []
@@ -410,14 +535,34 @@ class AppController:
             for p in live.get("enemies") or []:
                 h = self.store.heroes.get(str(p.get("hero_id"))) or {}
                 sc = p.get("scores") or {}
+                kills = int(sc.get("kills") or 0)
+                deaths = int(sc.get("deaths") or 0)
+                assists = int(sc.get("assists") or 0)
+                build_type = self._infer_live_player_build(p, h)
+                items_fmt = _fmt_major_items(p)
                 entry = {
                     "hero": (h.get("name_en") if is_en else h.get("name_cn")) or p.get("hero_id"),
-                    "items": _fmt_major_items(p),
+                    "build": build_type,
+                    "items": items_fmt,
                 }
-                if (sc.get("kills", 0) + sc.get("deaths", 0) + sc.get("assists", 0)) > 0:
-                    entry["kda"] = f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}"
+                if (kills + deaths + assists) > 0:
+                    kda_str = f"{kills}-{deaths}-{assists}"
+                    entry["kda"] = kda_str
+                    if kills >= 6 or (kills - deaths) >= 4:
+                        fed_candidates.append((
+                            kills - 0.5 * deaths,
+                            {
+                                "hero": entry["hero"],
+                                "kda": kda_str,
+                                "build": build_type,
+                                "items": items_fmt,
+                            },
+                        ))
                 live_enemies_summary.append(entry)
                 enemy_key_items.append((str(p.get("hero_id") or ""), list(self._completed_item_ids(p, include_boots=False))))
+
+        fed_candidates.sort(key=lambda x: x[0], reverse=True)
+        fed_enemies = [x[1] for x in fed_candidates[:2]]
 
         raw_gold = ia.get("current_gold")
         gold_bucket = (int(raw_gold) // 500) * 500 if raw_gold is not None else None
@@ -429,6 +574,9 @@ class AppController:
             "mode": ia.get("mode", "offline_sim"),
             "my_hero": hero.get("name_en", "") if is_en else f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
             "dmg": hero.get("damage_type", ""),
+            "my_profile": self._format_hero_profile(hero, is_en),
+            "ally_frontline": self._count_frontline(ally_ids),
+            "enemy_frontline": self._count_frontline(enemy_ids),
             "style": ia.get("locked_style", ""),
             "gold": gold_bucket,
             "my_items": my_inv_major,
@@ -446,6 +594,8 @@ class AppController:
             "stat_top": (ia.get("next_primary") or {}).get("id"),
             "candidates": candidates,
         }
+        if fed_enemies:
+            ctx["fed_enemies"] = fed_enemies
         if live and live.get("in_game"):
             game_time_sec = float(live.get("game_time_sec") or 0.0)
             if game_time_sec > 0:
@@ -477,12 +627,17 @@ class AppController:
             cards = ev.get("cards") or []
             diags = (ev.get("comp") or {}).get("diagnostics") or []
             my_hero_id = self.my_hero_id
+            ally_ids = list(self.ally_ids)
+            enemy_ids = list(self.enemy_ids)
             picked_ids = list(self.picked_augment_ids)
             is_en = self.ui_lang == "en"
 
         ctx = {
             "my_hero": hero.get("name_en", "") if is_en else f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
             "dmg": hero.get("damage_type", ""),
+            "my_profile": self._format_hero_profile(hero, is_en),
+            "ally_frontline": self._count_frontline(ally_ids),
+            "enemy_frontline": self._count_frontline(enemy_ids),
             "tags": hero.get("tags", []),
             "diags": [d.get("title") for d in diags],
             "picked": [
@@ -1019,6 +1174,28 @@ class AppController:
 
             if changed:
                 self.bump()
+
+            warmup_ollama = False
+            unload_ollama = False
+            if connected and phase == "ChampSelect" and prev_phase != "ChampSelect":
+                warmup_ollama = True
+            if phase in ("ChampSelect", "InGame", "InProgress", "GameStart", "Reconnect"):
+                self._idle_since = 0.0
+                self._ollama_unloaded = False
+            elif phase in ("None", "Lobby", "EndOfGame", "Offline"):
+                if self._idle_since <= 0.0:
+                    self._idle_since = ts
+                elif (
+                    (ts - self._idle_since) >= OLLAMA_IDLE_UNLOAD_SEC
+                    and not self._ollama_unloaded
+                    and self._ai_item_match_calls > 0
+                ):
+                    self._ollama_unloaded = True
+                    unload_ollama = True
+        if warmup_ollama and self.ai_advisor.is_ready():
+            self.ai_advisor.warmup_ollama(keep_alive="25m")
+        if unload_ollama:
+            self.ai_advisor.unload_ollama()
         if trigger_reason and self.ai_advisor.is_ready():
             self.trigger_ai_item_review(force=False, auto_reason=trigger_reason, now=ts)
 
@@ -1649,6 +1826,11 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
     def get_ai_config() -> dict[str, Any]:
         return ctrl.ai_advisor.get_public_config()
 
+    @app.get("/api/ai/ollama/models")
+    async def list_ollama_models(base_url: str = "") -> dict[str, Any]:
+        models = await asyncio.to_thread(ctrl.ai_advisor.list_ollama_models, base_url)
+        return {"models": models}
+
     @app.post("/api/ai/config")
     def update_ai_config(req: AIConfigUpdateRequest) -> dict[str, Any]:
         try:
@@ -1667,7 +1849,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
     @app.post("/api/ai/analyze")
     def analyze_with_ai(req: AIAnalyzeRequest | None = Body(default=None)) -> dict[str, Any]:
         if not ctrl.ai_advisor.is_ready():
-            raise HTTPException(status_code=400, detail="请先在「AI 参谋」设置中启用并填写 API Key")
+            raise HTTPException(status_code=400, detail="请先在「AI 参谋」设置中启用 AI（云端模式需填写 API Key）")
         scope = req.scope if req is not None else "items"
         force = bool(req.force) if req is not None else True
         submitted = {"items": False, "augments": False}
