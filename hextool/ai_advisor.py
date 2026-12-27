@@ -30,17 +30,48 @@ DEFAULT_GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_OPENAI_BASE = "https://api.openai.com/v1"
 
 PROVIDER_PRESETS: dict[str, list[str]] = {
-    "gemini": ["gemini-helium", "gemini-3.5-flash-lite", "gemini-4-neon"],
+    "gemini": ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-neon"],
     "openai_compatible": ["deepseek-chat", "gpt-4o-mini"],
 }
 
 DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
-    "gemini": "gemini-helium",
+    "gemini": "gemini-3.5-flash-lite",
     "openai_compatible": "deepseek-chat",
 }
 
 _VALID_TONES = frozenset({"good", "warn", "danger"})
+_VALID_AUGMENT_MODES = frozenset({"smart", "once_per_round", "manual"})
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
+
+# Approximate USD per 1M tokens: (input_rate, output_rate)
+MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-helium": (1.50, 7.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (5.00, 25.00),
+    "deepseek-chat": (0.27, 1.10),
+    "gpt-4o-mini": (0.15, 0.60),
+}
+
+
+def estimate_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Estimate request cost in USD from model pricing table."""
+    m = (model or "").strip().lower()
+    rates = MODEL_PRICING_PER_1M.get(m)
+    if rates is None:
+        for k, v in MODEL_PRICING_PER_1M.items():
+            if m.startswith(k) or k in m:
+                rates = v
+                break
+    in_rate, out_rate = rates if rates is not None else (0.30, 2.50)
+    cost = (max(0, int(input_tokens)) * in_rate + max(0, int(output_tokens)) * out_rate) / 1_000_000.0
+    return round(cost, 6)
+
+
+def _current_month_key() -> str:
+    return time.strftime("%Y-%m")
 
 
 def _mask_key(key: str) -> str:
@@ -194,6 +225,7 @@ class AIAdvisor:
         on_update: Callable[[], None] | None = None,
     ) -> None:
         self.config_path = Path(config_path)
+        self.usage_path = self.config_path.with_name("ai_usage.json")
         self._on_update = on_update
         self._lock = threading.RLock()
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-advisor")
@@ -203,6 +235,14 @@ class AIAdvisor:
         self._augment_cache: dict[str, dict[str, Any]] = {}
         self._item_state: dict[str, Any] = self._empty_slot_state()
         self._augment_state: dict[str, Any] = self._empty_slot_state()
+        self._usage: dict[str, Any] = {
+            "requests": 0,
+            "cache_hits": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "estimated_usd": 0.0,
+        }
+        self._monthly_store: dict[str, dict[str, Any]] = self._load_monthly_usage()
 
     @staticmethod
     def _empty_slot_state() -> dict[str, Any]:
@@ -224,10 +264,11 @@ class AIAdvisor:
         base = {
             "enabled": False,
             "provider": "gemini",
-            "model": "gemini-helium",
+            "model": "gemini-3.5-flash-lite",
             "base_url": "",
             "api_key": "",
             "timeout_sec": 12.0,
+            "augment_auto_mode": "smart",
         }
         if self.config_path.is_file():
             try:
@@ -248,6 +289,8 @@ class AIAdvisor:
         base["base_url"] = str(base.get("base_url") or "").strip()
         base["api_key"] = str(base.get("api_key") or "").strip()
         base["enabled"] = bool(base.get("enabled"))
+        aug_mode = str(base.get("augment_auto_mode") or "smart").strip().lower()
+        base["augment_auto_mode"] = aug_mode if aug_mode in _VALID_AUGMENT_MODES else "smart"
         try:
             base["timeout_sec"] = max(2.0, min(20.0, float(base.get("timeout_sec") or 12.0)))
         except (TypeError, ValueError):
@@ -278,7 +321,7 @@ class AIAdvisor:
                 pass
 
         if override:
-            for k in ("enabled", "provider", "model", "base_url", "timeout_sec"):
+            for k in ("enabled", "provider", "model", "base_url", "timeout_sec", "augment_auto_mode"):
                 if k in override and override[k] is not None:
                     cfg[k] = override[k]
             ov_key = override.get("api_key")
@@ -288,25 +331,92 @@ class AIAdvisor:
             cfg["provider"] = p if p in ("gemini", "openai_compatible") else "gemini"
             if not str(cfg.get("model") or "").strip():
                 cfg["model"] = DEFAULT_MODEL_BY_PROVIDER[cfg["provider"]]
+            am = str(cfg.get("augment_auto_mode") or "smart").strip().lower()
+            cfg["augment_auto_mode"] = am if am in _VALID_AUGMENT_MODES else "smart"
         return cfg
 
     def is_ready(self) -> bool:
         cfg = self._effective_config()
         return bool(cfg["enabled"] and cfg["api_key"])
 
+    def _load_monthly_usage(self) -> dict[str, dict[str, Any]]:
+        if not self.usage_path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.usage_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                out: dict[str, dict[str, Any]] = {}
+                for ym, entry in raw.items():
+                    if isinstance(entry, dict):
+                        out[str(ym)] = {
+                            "requests": int(entry.get("requests") or 0),
+                            "cache_hits": int(entry.get("cache_hits") or 0),
+                            "input_tokens": int(entry.get("input_tokens") or 0),
+                            "output_tokens": int(entry.get("output_tokens") or 0),
+                            "estimated_usd": float(entry.get("estimated_usd") or 0.0),
+                        }
+                return out
+        except Exception as exc:
+            log.warning("Failed reading AI usage %s: %s", self.usage_path, exc)
+        return {}
+
+    def _save_monthly_usage(self) -> None:
+        try:
+            self.usage_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.usage_path.with_name(f".{self.usage_path.name}.part")
+            tmp.write_text(json.dumps(self._monthly_store, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.usage_path)
+        except Exception as exc:
+            log.debug("Failed saving AI usage %s: %s", self.usage_path, exc)
+
+    def _ensure_month_bucket(self) -> tuple[str, dict[str, Any]]:
+        ym = _current_month_key()
+        bucket = self._monthly_store.get(ym)
+        if bucket is None:
+            bucket = {
+                "requests": 0,
+                "cache_hits": 0,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "estimated_usd": 0.0,
+            }
+            self._monthly_store[ym] = bucket
+        return ym, bucket
+
+    def _get_current_month_usage(self) -> dict[str, Any]:
+        ym = _current_month_key()
+        bucket = self._monthly_store.get(ym) or {}
+        return {
+            "month": ym,
+            "requests": int(bucket.get("requests") or 0),
+            "cache_hits": int(bucket.get("cache_hits") or 0),
+            "input_tokens": int(bucket.get("input_tokens") or 0),
+            "output_tokens": int(bucket.get("output_tokens") or 0),
+            "estimated_usd": round(float(bucket.get("estimated_usd") or 0.0), 6),
+        }
+
     def get_public_config(self) -> dict[str, Any]:
         cfg = self._effective_config()
         has_key = bool(cfg.get("api_key"))
+        with self._lock:
+            usage = {
+                **self._usage,
+                "estimated_usd": round(float(self._usage.get("estimated_usd") or 0.0), 6),
+            }
+            monthly_usage = self._get_current_month_usage()
         return {
             "enabled": bool(cfg["enabled"]),
             "provider": cfg["provider"],
             "model": cfg["model"],
             "base_url": cfg["base_url"],
             "timeout_sec": float(cfg["timeout_sec"]),
+            "augment_auto_mode": cfg.get("augment_auto_mode", "smart"),
             "has_api_key": has_key,
             "api_key_masked": _mask_key(cfg.get("api_key") or ""),
             "ready": bool(cfg["enabled"] and has_key),
             "presets": PROVIDER_PRESETS,
+            "usage": usage,
+            "monthly_usage": monthly_usage,
         }
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -326,6 +436,11 @@ class AIAdvisor:
                 cur["base_url"] = str(patch["base_url"]).strip()
             if "timeout_sec" in patch and patch["timeout_sec"] is not None:
                 cur["timeout_sec"] = max(2.0, min(20.0, float(patch["timeout_sec"])))
+            if "augment_auto_mode" in patch and patch["augment_auto_mode"] is not None:
+                am = str(patch["augment_auto_mode"]).strip().lower()
+                if am not in _VALID_AUGMENT_MODES:
+                    raise ValueError(f"Unsupported augment_auto_mode: {am}")
+                cur["augment_auto_mode"] = am
             if patch.get("clear_api_key"):
                 cur["api_key"] = ""
             elif isinstance(patch.get("api_key"), str) and patch["api_key"].strip():
@@ -350,12 +465,20 @@ class AIAdvisor:
     def get_snapshot_payload(self) -> dict[str, Any]:
         cfg = self.get_public_config()
         with self._lock:
+            usage = {
+                **self._usage,
+                "estimated_usd": round(float(self._usage.get("estimated_usd") or 0.0), 6),
+            }
+            monthly_usage = self._get_current_month_usage()
             return {
                 "enabled": cfg["enabled"],
                 "ready": cfg["ready"],
                 "provider": cfg["provider"],
                 "model": cfg["model"],
+                "augment_auto_mode": cfg["augment_auto_mode"],
                 "has_api_key": cfg["has_api_key"],
+                "usage": usage,
+                "monthly_usage": monthly_usage,
                 "item": dict(self._item_state),
                 "augment": dict(self._augment_state),
             }
@@ -371,13 +494,61 @@ class AIAdvisor:
     # HTTP Backends (Gemini Interactions API & OpenAI-compatible)
     # ------------------------------------------------------------------
 
+    def _record_usage(self, provider: str, model: str, body_json: Any) -> None:
+        in_tok = 0
+        out_tok = 0
+        if isinstance(body_json, dict):
+            usage = body_json.get("usage")
+            if isinstance(usage, dict):
+                if provider == "gemini":
+                    in_tok = int(
+                        usage.get("total_input_tokens")
+                        or usage.get("input_tokens")
+                        or usage.get("prompt_token_count")
+                        or 0
+                    )
+                    out_raw = int(
+                        usage.get("total_output_tokens")
+                        or usage.get("output_tokens")
+                        or usage.get("candidates_token_count")
+                        or 0
+                    )
+                    thought_tok = int(
+                        usage.get("total_thought_tokens")
+                        or usage.get("thought_tokens")
+                        or usage.get("thoughts_token_count")
+                        or 0
+                    )
+                    # Only add thought_tok if total_output_tokens wasn't reported
+                    if usage.get("total_output_tokens"):
+                        out_tok = out_raw
+                    else:
+                        out_tok = out_raw + thought_tok
+                else:
+                    in_tok = int(usage.get("prompt_tokens") or 0)
+                    out_tok = int(usage.get("completion_tokens") or 0)
+        in_tok = max(0, in_tok)
+        out_tok = max(0, out_tok)
+        cost_usd = estimate_cost_usd(model, in_tok, out_tok)
+        with self._lock:
+            self._usage["requests"] += 1
+            self._usage["input_tokens"] += in_tok
+            self._usage["output_tokens"] += out_tok
+            self._usage["estimated_usd"] = round(float(self._usage.get("estimated_usd") or 0.0) + cost_usd, 6)
+            _, bucket = self._ensure_month_bucket()
+            bucket["requests"] += 1
+            bucket["input_tokens"] += in_tok
+            bucket["output_tokens"] += out_tok
+            bucket["estimated_usd"] = round(float(bucket.get("estimated_usd") or 0.0) + cost_usd, 6)
+            self._save_monthly_usage()
+
     def _call_llm_json(
         self,
         cfg: dict[str, Any],
         system_instruction: str,
         user_prompt: str,
         schema: dict[str, Any],
-        max_output_tokens: int = 2048,
+        max_output_tokens: int = 1024,
         thinking_level: str | None = "low",
     ) -> tuple[dict[str, Any], int]:
         api_key = str(cfg.get("api_key") or "").strip()
@@ -454,10 +625,12 @@ class AIAdvisor:
                 if not err_detail:
                     err_detail = (resp.text or "")[:260]
                 raise RuntimeError(f"HTTP {resp.status_code}: {err_detail}")
-            choices = resp.json().get("choices") or []
+            body_json = resp.json()
+            choices = body_json.get("choices") or []
             raw_text = str(((choices[0] or {}).get("message") or {}).get("content") or "") if choices else ""
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
+        self._record_usage(provider, model, body_json)
         parsed = _extract_json_object(raw_text)
         if parsed is None:
             snippet = (raw_text or "").replace("\n", " ")[:120]
@@ -473,6 +646,7 @@ class AIAdvisor:
         is_en = ui_lang == "en"
         ok_msg = "Connected" if is_en else "连接成功"
         cfg = self._effective_config(override_cfg)
+        ping_thinking = "minimal" if "flash-lite" in str(cfg.get("model") or "").lower() else "low"
         try:
             data, latency_ms = self._call_llm_json(
                 cfg=cfg,
@@ -480,7 +654,7 @@ class AIAdvisor:
                 user_prompt=f'Reply with {{"ok": true, "message": "{ok_msg}"}}',
                 schema=PING_SCHEMA,
                 max_output_tokens=512,
-                thinking_level="low",
+                thinking_level=ping_thinking,
             )
             return {
                 "ok": bool(data.get("ok", True)),
@@ -546,6 +720,7 @@ class AIAdvisor:
         legal_item_ids: list[str] | set[str],
         force: bool = False,
         ui_lang: str = "zh",
+        cache_key: Any | None = None,
     ) -> bool:
         """Queue async item-build review. Returns True if a new job was submitted."""
         cfg = self._effective_config()
@@ -556,9 +731,14 @@ class AIAdvisor:
             return False
 
         lang = "en" if ui_lang == "en" else "zh"
-        fp = _fingerprint({"kind": "item", "lang": lang, "ctx": context, "legal": sorted(legal_set)})
+        fp_source = cache_key if cache_key is not None else context
+        fp = _fingerprint({"kind": "item", "model": cfg["model"], "lang": lang, "ctx": fp_source, "legal": sorted(legal_set)})
         with self._lock:
             if not force and fp in self._item_cache:
+                self._usage["cache_hits"] += 1
+                _, bucket = self._ensure_month_bucket()
+                bucket["cache_hits"] += 1
+                self._save_monthly_usage()
                 self._item_state = dict(self._item_cache[fp])
                 self._notify()
                 return False
@@ -597,7 +777,7 @@ class AIAdvisor:
                     system_instruction=sys_prompt,
                     user_prompt=user_prompt,
                     schema=ITEM_ADVICE_SCHEMA,
-                    max_output_tokens=2048,
+                    max_output_tokens=1024,
                     thinking_level="low",
                 )
                 validated = self._validate_item_advice(raw, legal_set)
@@ -638,6 +818,7 @@ class AIAdvisor:
         legal_augment_ids: list[str] | set[str],
         force: bool = False,
         ui_lang: str = "zh",
+        cache_key: Any | None = None,
     ) -> bool:
         """Queue async slow-track augment blind-spot review. Returns True if submitted."""
         cfg = self._effective_config()
@@ -648,9 +829,14 @@ class AIAdvisor:
             return False
 
         lang = "en" if ui_lang == "en" else "zh"
-        fp = _fingerprint({"kind": "augment", "lang": lang, "ctx": context, "legal": sorted(legal_set)})
+        fp_source = cache_key if cache_key is not None else context
+        fp = _fingerprint({"kind": "augment", "model": cfg["model"], "lang": lang, "ctx": fp_source, "legal": sorted(legal_set)})
         with self._lock:
             if not force and fp in self._augment_cache:
+                self._usage["cache_hits"] += 1
+                _, bucket = self._ensure_month_bucket()
+                bucket["cache_hits"] += 1
+                self._save_monthly_usage()
                 self._augment_state = dict(self._augment_cache[fp])
                 self._notify()
                 return False
@@ -691,7 +877,7 @@ class AIAdvisor:
                     system_instruction=sys_prompt,
                     user_prompt=user_prompt,
                     schema=AUGMENT_ADVICE_SCHEMA,
-                    max_output_tokens=2048,
+                    max_output_tokens=1024,
                     thinking_level="low",
                 )
                 validated = self._validate_augment_advice(raw, legal_set)

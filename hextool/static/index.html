@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HexCoach · 美服海克斯大乱斗全自动副屏战术台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=i18n1" />
+  <link rel="stylesheet" href="/static/styles.css?v=ux2" />
 </head>
 <body>
   <div class="app-shell">
@@ -30,8 +30,8 @@
           <span id="ocrStatusText" data-i18n="ocr_idle">OCR 待命</span>
         </div>
 
-        <button class="btn btn-cyan" id="btnTestVoice" data-i18n="btn_test_voice" data-i18n-title="btn_test_voice_title" title="点击一次解锁浏览器自动语音播报并试听当前指令">
-          🔊 试听/激活语音
+        <button class="btn btn-cyan" id="btnTestVoice" data-i18n-title="btn_test_voice_title" title="点击一次解锁浏览器自动语音播报并试听当前指令">
+          <span id="btnTestVoiceAvatar" class="voice-btn-avatar-slot"></span><span data-i18n="btn_test_voice">🔊 试听/激活语音</span>
         </button>
 
         <button class="btn btn-ghost" id="btnAiSettings" data-i18n-title="btn_ai_title" title="配置可选云端模型 API 异步参谋（0 本地显存占用）">
@@ -67,9 +67,14 @@
           <input type="checkbox" id="chkVoiceTts" checked />
           <span data-i18n="voice_tts">🔊 自动语音播报</span>
         </label>
-        <select id="selVoice" class="mini-select voice-select" data-i18n-title="sel_voice_title" title="选择播报声线（打游戏时直接播放本地预生成音频，0% 显存占用）">
-          <option value="browser" data-i18n="voice_browser">🌐 浏览器默认</option>
-        </select>
+        <div class="voice-picker" id="voicePicker">
+          <button type="button" class="mini-select voice-select voice-picker-btn" id="btnVoicePicker" aria-haspopup="listbox" aria-expanded="false" data-i18n-title="sel_voice_title" title="选择播报声线（打游戏时直接播放本地预生成音频，0% 显存占用）">
+            <span class="voice-avatar-wrap" id="voicePickerAvatar">🌐</span>
+            <span class="voice-picker-label" id="voicePickerLabel" data-i18n="voice_browser">浏览器默认</span>
+            <span class="voice-picker-caret">▾</span>
+          </button>
+          <div class="voice-picker-menu hidden" id="voicePickerMenu" role="listbox"></div>
+        </div>
         <select id="selVoiceSpeed" class="mini-select" data-i18n-title="sel_speed_title" title="实时调节播报语速（保音调，无需重新生成语音包）">
           <option value="0.85" data-i18n="speed_085">0.85x 慢速</option>
           <option value="0.95" data-i18n="speed_095">0.95x 舒缓</option>
@@ -196,7 +201,7 @@
 
       <!-- Right Column: Real-Time Dynamic Item Build Advisor -->
       <aside class="cockpit-right">
-        <div class="ref-card builds-card">
+        <div class="ref-card builds-card" id="itemAdvisorCard">
           <div class="section-head advisor-head">
             <div class="advisor-title-group">
               <h2 data-i18n="item_advisor_head">⚔️ 实时动态出装顾问</h2>
@@ -271,7 +276,7 @@
       </div>
       <div class="ai-modal-body">
         <p class="ai-modal-intro" data-i18n-html="ai_modal_intro">
-          统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 阵亡 / 拿新海克斯 / 识别出新卡</strong>时异步介入，严格基于真实战局数据与 tooltip 给出纠偏、新卡评估与联动预警。
+          统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。
         </p>
 
         <label class="ai-switch-row">
@@ -295,7 +300,7 @@
 
           <label class="ai-field">
             <span data-i18n="ai_model_label">模型 ID (Model)</span>
-            <input type="text" id="inpAiModel" class="search-input" placeholder="gemini-helium" autocomplete="off" />
+            <input type="text" id="inpAiModel" class="search-input" placeholder="gemini-3.5-flash-lite" autocomplete="off" />
           </label>
 
           <label class="ai-field">
@@ -303,6 +308,15 @@
             <input type="text" id="inpAiBaseUrl" class="search-input" placeholder="留空自动使用官方地址" autocomplete="off" />
           </label>
         </div>
+
+        <label class="ai-field">
+          <span data-i18n="ai_aug_mode_label">海克斯 AI 自动触发策略</span>
+          <select id="selAiAugmentMode" class="search-input">
+            <option value="smart" data-i18n="ai_aug_mode_smart">智能省流：仅新卡/低样本或已有海克斯看联动时自动（推荐）</option>
+            <option value="once_per_round" data-i18n="ai_aug_mode_once">每轮一次：防抖后自动 1 次（换卡不重调）</option>
+            <option value="manual" data-i18n="ai_aug_mode_manual">纯手动：仅点击「AI 复核海克斯」时调用（最省流量）</option>
+          </select>
+        </label>
 
         <label class="ai-field">
           <span data-i18n-html="ai_key_label">API Key（仅保存在本地 <code>data_cache/ai_config.json</code>，已加入 .gitignore）</span>
@@ -313,6 +327,7 @@
           <span class="sub-hint" id="aiKeyStatusHint" data-i18n="ai_no_key">未配置 Key</span>
         </label>
 
+        <div class="sub-hint" id="aiUsageStats"></div>
         <div class="ai-test-result hidden" id="aiTestResult"></div>
 
         <div class="ai-modal-footer">
@@ -324,6 +339,6 @@
   </div>
 
   <div class="toast hidden" id="toastBox"></div>
-  <script src="/static/app.js?v=i18n1"></script>
+  <script src="/static/app.js?v=ux2"></script>
 </body>
 </html>

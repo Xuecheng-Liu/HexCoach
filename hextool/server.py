@@ -43,6 +43,16 @@ NORMAL_AUTO_SYNC_INTERVAL_SEC = 6 * 3600.0
 PATCH_GAP_AUTO_SYNC_INTERVAL_SEC = 3600.0
 BUSY_GAME_PHASES = frozenset({"InGame", "InProgress", "GameStart", "Reconnect"})
 
+# Smart AI throttling & blip-tolerance constants
+AI_ITEM_DEATH_COOLDOWN_SEC = 90.0
+AI_ITEM_MAX_AUTO_CALLS_PER_MATCH = 8
+AI_ITEM_GOLD_THRESHOLD = 2400
+AI_AUG_DEBOUNCE_3CARDS_SEC = 0.35
+AI_AUG_DEBOUNCE_2CARDS_SEC = 0.90
+AI_AUG_MIN_COOLDOWN_SEC = 15.0
+AI_AUG_LOW_SAMPLE_THRESHOLD = 300
+LIVE_MISS_CLEAR_THRESHOLD = 3
+
 
 class UpdateStateRequest(BaseModel):
     my_hero_id: str | None = None
@@ -91,6 +101,7 @@ class AIConfigUpdateRequest(BaseModel):
     api_key: str | None = None
     clear_api_key: bool = False
     timeout_sec: float | None = None
+    augment_auto_mode: str | None = None
 
 
 class AITestRequest(BaseModel):
@@ -204,6 +215,13 @@ class AppController:
         self.live_match: dict[str, Any] | None = None
         self._last_live_items_sig: tuple[Any, ...] | None = None
         self._prev_is_dead: bool = False
+        self._live_miss_streak: int = 0
+        self._last_ai_item_call_at: float = 0.0
+        self._last_ai_item_completed_sig: tuple[Any, ...] | None = None
+        self._ai_item_match_calls: int = 0
+        self._pending_aug_ai: dict[str, Any] | None = None
+        self._aug_ai_round_calls: dict[int, int] = {}
+        self._last_aug_ai_call_at: float = 0.0
         self.version: int = 1
         self._cached_eval: dict[str, Any] | None = None
 
@@ -281,8 +299,55 @@ class AppController:
         self._stop_event.set()
         self.ai_advisor.shutdown()
 
-    def build_ai_item_payload(self) -> tuple[dict[str, Any], list[str]]:
-        """Assemble grounded live match context + legal candidate pool for AI item review."""
+    def _completed_item_ids(self, player: dict[str, Any] | None, include_boots: bool = False) -> tuple[str, ...]:
+        """Return sorted IDs of completed items (and optionally boots) for a player."""
+        if not player:
+            return ()
+        out: list[str] = []
+        for it in player.get("items") or []:
+            iid = str(it.get("id") or "").strip()
+            if not iid:
+                continue
+            meta = self.store.resolve_item(iid)
+            price = int(meta.get("price_total") or 0)
+            is_comp = bool(meta.get("is_completed")) or price >= 2000
+            is_major_boot = include_boots and bool(meta.get("is_boot")) and price >= 900
+            if is_comp or is_major_boot:
+                out.append(iid)
+        out.sort()
+        return tuple(out)
+
+    def _build_completed_match_sig(self) -> tuple[Any, ...]:
+        """Build a stable match signature sensitive only to hero, picked augments, and completed items."""
+        live = self.live_match
+        if live and live.get("in_game"):
+            me_items = self._completed_item_ids(live.get("self"), include_boots=True)
+            allies_items = tuple(
+                sorted(
+                    (str(p.get("hero_id") or ""), self._completed_item_ids(p, include_boots=False))
+                    for p in (live.get("allies") or [])
+                )
+            )
+            enemies_items = tuple(
+                sorted(
+                    (str(p.get("hero_id") or ""), self._completed_item_ids(p, include_boots=False))
+                    for p in (live.get("enemies") or [])
+                )
+            )
+        else:
+            me_items = ()
+            allies_items = ()
+            enemies_items = ()
+        return (
+            self.my_hero_id,
+            tuple(self.picked_augment_ids),
+            me_items,
+            allies_items,
+            enemies_items,
+        )
+
+    def build_ai_item_payload(self) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+        """Assemble compact grounded match context, legal IDs, and stable cache key for AI item review."""
         with self._lock:
             snap = self.get_snapshot()
             ev = snap.get("evaluation") or {}
@@ -291,67 +356,119 @@ class AppController:
             allies = (ev.get("comp") or {}).get("allies") or []
             enemies = (ev.get("comp") or {}).get("enemies") or []
             picked = (ev.get("comp") or {}).get("picked_augments") or []
-            candidates = ia.get("ai_candidates") or []
+            raw_candidates = ia.get("ai_candidates") or []
             live = self.live_match
+            my_hero_id = self.my_hero_id
+            picked_ids = list(self.picked_augment_ids)
+            is_en = self.ui_lang == "en"
+            eff_loc = "en_US" if is_en else self.client_locale
 
-        def _fmt_player_items(p: dict[str, Any] | None) -> list[str]:
+        def _fmt_major_items(p: dict[str, Any] | None) -> list[str]:
             if not p:
                 return []
-            eff_loc = "en_US" if self.ui_lang == "en" else self.client_locale
             out = []
-            for it in p.get("items") or []:
-                ref = self.store.get_localized_item_name(it.get("id") or "", eff_loc)[0]
-                out.append(ref)
+            for iid in self._completed_item_ids(p, include_boots=True):
+                out.append(self.store.get_localized_item_name(iid, eff_loc)[0])
             return out
 
-        is_en = self.ui_lang == "en"
+        candidates: list[dict[str, Any]] = []
+        for c in raw_candidates[:5]:
+            cid = c.get("id")
+            if not cid:
+                continue
+            item_entry: dict[str, Any] = {
+                "id": str(cid),
+                "name": c.get("name") or "",
+                "price": c.get("price") or 0,
+                "wr": c.get("win_rate"),
+            }
+            if c.get("is_destiny"):
+                item_entry["destiny"] = c.get("destiny_augment") or True
+            reasons = list(c.get("reasons") or [])[:2]
+            if reasons:
+                item_entry["reasons"] = reasons
+            candidates.append(item_entry)
+
         live_allies_summary = []
         live_enemies_summary = []
+        my_completed: tuple[str, ...] = ()
+        ally_key_items: list[tuple[str, list[str]]] = []
+        enemy_key_items: list[tuple[str, list[str]]] = []
         if live and live.get("in_game"):
+            my_completed = self._completed_item_ids(live.get("self"), include_boots=True)
             for p in live.get("allies") or []:
                 h = self.store.heroes.get(str(p.get("hero_id"))) or {}
                 sc = p.get("scores") or {}
-                live_allies_summary.append({
+                entry: dict[str, Any] = {
                     "hero": (h.get("name_en") if is_en else h.get("name_cn")) or p.get("hero_id"),
-                    "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
-                    "items": _fmt_player_items(p),
-                })
+                    "items": _fmt_major_items(p),
+                }
+                if (sc.get("kills", 0) + sc.get("deaths", 0) + sc.get("assists", 0)) > 0:
+                    entry["kda"] = f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}"
+                live_allies_summary.append(entry)
+                ally_key_items.append((str(p.get("hero_id") or ""), list(self._completed_item_ids(p, include_boots=False))))
             for p in live.get("enemies") or []:
                 h = self.store.heroes.get(str(p.get("hero_id"))) or {}
                 sc = p.get("scores") or {}
-                live_enemies_summary.append({
+                entry = {
                     "hero": (h.get("name_en") if is_en else h.get("name_cn")) or p.get("hero_id"),
-                    "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
-                    "lv": p.get("level", 0),
-                    "items": _fmt_player_items(p),
-                })
+                    "items": _fmt_major_items(p),
+                }
+                if (sc.get("kills", 0) + sc.get("deaths", 0) + sc.get("assists", 0)) > 0:
+                    entry["kda"] = f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}"
+                live_enemies_summary.append(entry)
+                enemy_key_items.append((str(p.get("hero_id") or ""), list(self._completed_item_ids(p, include_boots=False))))
+
+        raw_gold = ia.get("current_gold")
+        gold_bucket = (int(raw_gold) // 500) * 500 if raw_gold is not None else None
+        my_inv_major = _fmt_major_items(live.get("self")) if (live and live.get("in_game")) else [
+            x.get("display_name") for x in (ia.get("inventory") or [])
+        ]
 
         ctx = {
             "mode": ia.get("mode", "offline_sim"),
-            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})" if not is_en else hero.get("name_en", ""),
-            "my_damage_type": hero.get("damage_type", ""),
-            "locked_style": ia.get("locked_style", ""),
-            "current_gold": ia.get("current_gold"),
-            "my_inventory": [x.get("display_name") for x in (ia.get("inventory") or [])],
-            "picked_augments": [
+            "my_hero": hero.get("name_en", "") if is_en else f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
+            "dmg": hero.get("damage_type", ""),
+            "style": ia.get("locked_style", ""),
+            "gold": gold_bucket,
+            "my_items": my_inv_major,
+            "picked": [
                 {
                     "name": (a.get("name_en") if is_en else (a.get("name_my") or a.get("name_cn") or a.get("name_en"))),
-                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:120],
+                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:90],
                 }
                 for a in picked
             ],
             "allies": live_allies_summary if live_allies_summary else [(a.get("name_en") if is_en else a.get("name_cn")) for a in allies],
             "enemies": live_enemies_summary if live_enemies_summary else [(e.get("name_en") if is_en else e.get("name_cn")) for e in enemies],
-            "threat_profile": ia.get("threat_profile") or {},
+            "threats": ia.get("threat_profile") or {},
             "diagnostics": [d.get("title") for d in (ia.get("diagnostics") or [])],
-            "stat_top_pick": (ia.get("next_primary") or {}).get("id"),
+            "stat_top": (ia.get("next_primary") or {}).get("id"),
             "candidates": candidates,
         }
+        if live and live.get("in_game"):
+            game_time_sec = float(live.get("game_time_sec") or 0.0)
+            if game_time_sec > 0:
+                ctx["game_min"] = int(round(game_time_sec / 60.0))
+            me_sc = (live.get("self") or {}).get("scores") or {}
+            if (me_sc.get("kills", 0) + me_sc.get("deaths", 0) + me_sc.get("assists", 0)) > 0:
+                ctx["self_kda"] = f"{me_sc.get('kills', 0)}-{me_sc.get('deaths', 0)}-{me_sc.get('assists', 0)}"
+        cache_key = {
+            "mode": ia.get("mode", "offline_sim"),
+            "hero": my_hero_id,
+            "style": ia.get("locked_style", ""),
+            "picked": picked_ids,
+            "my_items": list(my_completed),
+            "allies": sorted(ally_key_items) if ally_key_items else sorted(str(a.get("id") or "") for a in allies),
+            "enemies": sorted(enemy_key_items) if enemy_key_items else sorted(str(e.get("id") or "") for e in enemies),
+            "threats": ia.get("threat_profile") or {},
+            "stat_top": (ia.get("next_primary") or {}).get("id"),
+        }
         legal_ids = [str(c["id"]) for c in candidates if c.get("id")]
-        return ctx, legal_ids
+        return ctx, legal_ids, cache_key
 
-    def build_ai_augment_payload(self) -> tuple[dict[str, Any], list[str]]:
-        """Assemble grounded augment tooltip context for slow-track blind-spot review."""
+    def build_ai_augment_payload(self) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+        """Assemble compact grounded augment context, legal IDs, and stable cache key."""
         with self._lock:
             snap = self.get_snapshot()
             ev = snap.get("evaluation") or {}
@@ -359,18 +476,20 @@ class AppController:
             picked = (ev.get("comp") or {}).get("picked_augments") or []
             cards = ev.get("cards") or []
             diags = (ev.get("comp") or {}).get("diagnostics") or []
+            my_hero_id = self.my_hero_id
+            picked_ids = list(self.picked_augment_ids)
             is_en = self.ui_lang == "en"
 
         ctx = {
             "my_hero": hero.get("name_en", "") if is_en else f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
-            "damage_type": hero.get("damage_type", ""),
+            "dmg": hero.get("damage_type", ""),
             "tags": hero.get("tags", []),
-            "comp_diagnostics": [d.get("title") for d in diags],
-            "picked_augments": [
+            "diags": [d.get("title") for d in diags],
+            "picked": [
                 {
                     "id": a.get("id"),
                     "name": (a.get("name_en") if is_en else (a.get("name_my") or a.get("name_cn") or a.get("name_en"))),
-                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:140],
+                    "desc": ((a.get("desc_en") or a.get("desc_cn") or "") if is_en else (a.get("desc_cn") or a.get("desc_en") or ""))[:90],
                 }
                 for a in picked
             ],
@@ -379,28 +498,116 @@ class AppController:
                     "augment_id": c.get("id"),
                     "name": c.get("display_name") or (c.get("name_en") if is_en else c.get("name_cn")),
                     "rarity": c.get("rarity"),
-                    "win_rate": c.get("final_score"),
+                    "wr": c.get("final_score"),
                     "games": c.get("games"),
                     "unseen": bool(c.get("unseen")),
-                    "desc": ((c.get("desc_en") or c.get("desc_cn") or "") if is_en else (c.get("desc_cn") or c.get("desc_en") or ""))[:160],
+                    "desc": ((c.get("desc_en") or c.get("desc_cn") or "") if is_en else (c.get("desc_cn") or c.get("desc_en") or ""))[:110],
                 }
                 for c in cards
             ],
         }
         legal_ids = [str(c["id"]) for c in cards if c.get("id")]
-        return ctx, legal_ids
+        cache_key = {
+            "hero": my_hero_id,
+            "picked": picked_ids,
+            "cards": sorted(legal_ids),
+        }
+        return ctx, legal_ids, cache_key
 
-    def trigger_ai_item_review(self, force: bool = False) -> bool:
+    def trigger_ai_item_review(
+        self,
+        force: bool = False,
+        auto_reason: str = "manual",
+        now: float | None = None,
+    ) -> bool:
         if not self.ai_advisor.is_ready():
             return False
-        ctx, legal_ids = self.build_ai_item_payload()
-        return self.ai_advisor.request_item_advice(ctx, legal_ids, force=force, ui_lang=self.ui_lang)
+        ts = time.time() if now is None else now
+        is_auto = (not force) and (auto_reason != "manual")
+
+        with self._lock:
+            comp_sig = self._build_completed_match_sig()
+            current_gold = int((self.live_match or {}).get("current_gold") or 0)
+            if is_auto:
+                if self._ai_item_match_calls >= AI_ITEM_MAX_AUTO_CALLS_PER_MATCH:
+                    return False
+                if auto_reason == "match_start":
+                    if self._ai_item_match_calls > 0:
+                        return False
+                elif auto_reason == "death":
+                    if (ts - self._last_ai_item_call_at) < AI_ITEM_DEATH_COOLDOWN_SEC:
+                        return False
+                    if (
+                        comp_sig == self._last_ai_item_completed_sig
+                        and current_gold < AI_ITEM_GOLD_THRESHOLD
+                    ):
+                        return False
+
+        ctx, legal_ids, cache_key = self.build_ai_item_payload()
+        submitted = self.ai_advisor.request_item_advice(
+            ctx,
+            legal_ids,
+            force=force,
+            ui_lang=self.ui_lang,
+            cache_key=cache_key,
+        )
+        if submitted and is_auto:
+            with self._lock:
+                self._last_ai_item_call_at = ts
+                self._last_ai_item_completed_sig = comp_sig
+                self._ai_item_match_calls += 1
+        return submitted
 
     def trigger_ai_augment_review(self, force: bool = False) -> bool:
         if not self.ai_advisor.is_ready():
             return False
-        ctx, legal_ids = self.build_ai_augment_payload()
-        return self.ai_advisor.request_augment_advice(ctx, legal_ids, force=force, ui_lang=self.ui_lang)
+        ctx, legal_ids, cache_key = self.build_ai_augment_payload()
+        return self.ai_advisor.request_augment_advice(
+            ctx,
+            legal_ids,
+            force=force,
+            ui_lang=self.ui_lang,
+            cache_key=cache_key,
+        )
+
+    def flush_pending_ai_augments(self, now: float | None = None) -> bool:
+        """Execute debounced augment AI review if due and allowed by augment_auto_mode."""
+        ts = time.time() if now is None else now
+        with self._lock:
+            pending = self._pending_aug_ai
+            if pending is None or ts < float(pending.get("due_at", 0.0)):
+                return False
+            self._pending_aug_ai = None
+            if not self.ai_advisor.is_ready():
+                return False
+            mode = self.ai_advisor.get_public_config().get("augment_auto_mode", "smart")
+            if mode == "manual":
+                return False
+            round_no = int(pending.get("round_number", self.round_number))
+            round_calls = self._aug_ai_round_calls.get(round_no, 0)
+            if mode == "once_per_round" and round_calls >= 1:
+                return False
+            if mode == "smart":
+                if round_calls >= 2:
+                    return False
+                if round_calls >= 1 and (ts - self._last_aug_ai_call_at) < AI_AUG_MIN_COOLDOWN_SEC:
+                    return False
+                snap = self.get_snapshot()
+                cards = ((snap.get("evaluation") or {}).get("cards")) or []
+                has_blindspot = any(
+                    bool(c.get("unseen")) or int(c.get("games") or 0) < AI_AUG_LOW_SAMPLE_THRESHOLD
+                    for c in cards
+                )
+                has_synergy_need = len(self.picked_augment_ids) >= 1 and round_calls == 0
+                if not (has_blindspot or has_synergy_need):
+                    return False
+
+        submitted = self.trigger_ai_augment_review(force=False)
+        if submitted:
+            with self._lock:
+                self._aug_ai_round_calls[round_no] = round_calls + 1
+                self._last_aug_ai_call_at = ts
+        return submitted
 
     def is_busy_in_game(self) -> bool:
         """Return True while an active match or augment selection is running (defer background sync)."""
@@ -567,7 +774,13 @@ class AppController:
                     self.round_seen_augments = list(clean)
                     self.announce_seq += 1
                     self.bump()
-                    aug_trigger = self.ai_advisor.is_ready()
+                    if self.ai_advisor.is_ready():
+                        delay = AI_AUG_DEBOUNCE_3CARDS_SEC if len(clean) >= 3 else AI_AUG_DEBOUNCE_2CARDS_SEC
+                        self._pending_aug_ai = {
+                            "due_at": ts + delay,
+                            "cards": tuple(clean),
+                            "round_number": self.round_number,
+                        }
                     result_flag = True
                 elif clean != self.choice_augment_ids:
                     # Selection screen is already open -> check which slots were rerolled!
@@ -597,17 +810,22 @@ class AppController:
                     self.rerolls_left = sum(1 for used in self.slot_rerolled if not used)
                     self.announce_seq += 1
                     self.bump()
-                    aug_trigger = self.ai_advisor.is_ready()
+                    if self.ai_advisor.is_ready():
+                        delay = AI_AUG_DEBOUNCE_3CARDS_SEC if len(clean) >= 3 else AI_AUG_DEBOUNCE_2CARDS_SEC
+                        self._pending_aug_ai = {
+                            "due_at": ts + delay,
+                            "cards": tuple(clean),
+                            "round_number": self.round_number,
+                        }
                     result_flag = True
                 else:
                     return False
 
-                if aug_trigger:
-                    self.trigger_ai_augment_review(force=False)
                 return result_flag
 
             # No cards currently on screen: snapshot cursor slot right when cards first disappear!
             if self.selection_active:
+                self._pending_aug_ai = None
                 if self._close_started_at == 0.0:
                     self._close_started_at = ts
                     self._pending_close_slot = self.infer_clicked_slot(
@@ -657,9 +875,10 @@ class AppController:
                     else:
                         picked_new_aug = False
                     self._cursor_trace.clear()
+                    self._pending_aug_ai = None
                     self.bump()
                     if picked_new_aug and self.ai_advisor.is_ready():
-                        self.trigger_ai_item_review(force=False)
+                        self.trigger_ai_item_review(force=False, auto_reason="augment_pick", now=ts)
                     return True
 
             return False
@@ -668,118 +887,147 @@ class AppController:
     # Background Workers
     # ------------------------------------------------------------------
 
-    def _riot_loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                info = self.riot.poll()
-                with self._lock:
-                    prev_conn = self.game_status.get("connected")
-                    prev_phase = self.game_status.get("phase")
-                    det_loc = info.get("locale") or ""
-                    det_reg = info.get("region") or ""
-                    det_ver = info.get("client_version") or ""
-                    loc_changed = False
-                    if det_loc and det_loc != self.client_locale:
-                        self.client_locale = det_loc
-                        if not self._ui_lang_explicit and det_loc == "en_US" and self.ui_lang != "en":
-                            self.ui_lang = "en"
-                        loc_changed = True
-                    if det_reg:
-                        self.client_region = det_reg
-                    if det_ver and det_ver != self.client_version:
-                        self.client_version = det_ver
-                        loc_changed = True
-                    self.game_status = {
-                        "connected": bool(info.get("connected")),
-                        "phase": info.get("phase", "Offline"),
-                        "source": info.get("source", "none"),
-                        "active_player": info.get("active_player", ""),
-                        "locale": self.client_locale,
-                        "region": self.client_region,
-                        "client_version": self.client_version,
-                    }
-                    changed = (
-                        (prev_conn != self.game_status["connected"])
-                        or (prev_phase != self.game_status["phase"])
-                        or loc_changed
-                    )
+    def _process_riot_poll(self, info: dict[str, Any], now: float | None = None) -> None:
+        ts = time.time() if now is None else now
+        with self._lock:
+            prev_conn = self.game_status.get("connected")
+            prev_phase = self.game_status.get("phase")
+            det_loc = info.get("locale") or ""
+            det_reg = info.get("region") or ""
+            det_ver = info.get("client_version") or ""
+            loc_changed = False
+            if det_loc and det_loc != self.client_locale:
+                self.client_locale = det_loc
+                if not self._ui_lang_explicit and det_loc == "en_US" and self.ui_lang != "en":
+                    self.ui_lang = "en"
+                loc_changed = True
+            if det_reg:
+                self.client_region = det_reg
+            if det_ver and det_ver != self.client_version:
+                self.client_version = det_ver
+                loc_changed = True
+            phase = str(info.get("phase") or "Offline")
+            connected = bool(info.get("connected"))
+            self.game_status = {
+                "connected": connected,
+                "phase": phase,
+                "source": info.get("source", "none"),
+                "active_player": info.get("active_player", ""),
+                "locale": self.client_locale,
+                "region": self.client_region,
+                "client_version": self.client_version,
+            }
+            changed = (
+                (prev_conn != connected)
+                or (prev_phase != phase)
+                or loc_changed
+            )
 
-                    live_match_payload = info.get("live_match")
-                    trigger_ai_items = False
-                    if self.auto_sync_game and info.get("connected"):
-                        live_hero = info.get("my_hero_id")
-                        live_allies = info.get("ally_ids") or []
-                        live_enemies = info.get("enemy_ids") or []
-                        live_bench = info.get("bench_hero_ids") or []
+            live_match_payload = info.get("live_match")
+            trigger_reason = ""
+            if self.auto_sync_game and connected:
+                live_hero = info.get("my_hero_id")
+                live_allies = info.get("ally_ids") or []
+                live_enemies = info.get("enemy_ids") or []
+                live_bench = info.get("bench_hero_ids") or []
 
-                        if live_bench != self.bench_hero_ids:
-                            self.bench_hero_ids = live_bench
-                            changed = True
+                if live_bench != self.bench_hero_ids:
+                    self.bench_hero_ids = live_bench
+                    changed = True
 
-                        if live_hero and live_hero in self.store.heroes:
-                            sig = (info.get("phase"), live_hero, tuple(sorted(live_allies)), tuple(sorted(live_enemies)))
-                            if sig != self._last_live_match_sig:
-                                if (
-                                    self._last_live_match_sig is None
-                                    or self._last_live_match_sig[1] != live_hero
-                                ):
-                                    self.picked_augment_ids = []
-                                    self.round_number = 0
-                                    self.selection_active = False
-                                    self.last_auto_picked_id = None
-                                    self.last_auto_pick_method = ""
-                                    self._prev_is_dead = False
-                                    self._last_live_items_sig = None
-                                self._last_live_match_sig = sig
-                                self.my_hero_id = live_hero
-                                self.ally_ids = live_allies
-                                if live_enemies or info.get("phase") == "ChampSelect":
-                                    self.enemy_ids = live_enemies
-                                if live_match_payload and live_enemies:
-                                    trigger_ai_items = True
-                                changed = True
-
-                        if live_match_payload and live_match_payload.get("in_game"):
-                            self.live_match = live_match_payload
-                            me_live = live_match_payload.get("self") or {}
-                            curr_dead = bool(me_live.get("is_dead"))
-                            if curr_dead and not self._prev_is_dead:
-                                trigger_ai_items = True
-                            self._prev_is_dead = curr_dead
-
-                            gold_bucket = int(live_match_payload.get("current_gold") or 0) // 50
-                            all_p = [me_live] + list(live_match_payload.get("allies") or []) + list(live_match_payload.get("enemies") or [])
-                            items_sig = (
-                                gold_bucket,
-                                curr_dead,
-                                tuple(
-                                    (
-                                        p.get("hero_id"),
-                                        (p.get("scores") or {}).get("kills", 0),
-                                        (p.get("scores") or {}).get("deaths", 0),
-                                        tuple(it.get("id") for it in (p.get("items") or [])),
-                                    )
-                                    for p in all_p
-                                ),
-                            )
-                            if items_sig != self._last_live_items_sig:
-                                self._last_live_items_sig = items_sig
-                                changed = True
-                        elif self.live_match is not None:
-                            self.live_match = None
-                            self._last_live_items_sig = None
+                if live_hero and live_hero in self.store.heroes:
+                    norm_phase = "ActiveMatch" if phase in ("InGame", "InProgress") else phase
+                    sig = (norm_phase, live_hero, tuple(sorted(live_allies)), tuple(sorted(live_enemies)))
+                    if sig != self._last_live_match_sig:
+                        is_new_match = (
+                            self._last_live_match_sig is None
+                            or self._last_live_match_sig[1] != live_hero
+                        )
+                        if is_new_match:
+                            self.picked_augment_ids = []
+                            self.round_number = 0
+                            self.selection_active = False
+                            self.last_auto_picked_id = None
+                            self.last_auto_pick_method = ""
                             self._prev_is_dead = False
-                            changed = True
-                    elif self.live_match is not None:
+                            self._last_live_items_sig = None
+                            self._live_miss_streak = 0
+                            self._ai_item_match_calls = 0
+                            self._last_ai_item_call_at = 0.0
+                            self._last_ai_item_completed_sig = None
+                            self._aug_ai_round_calls.clear()
+                            self._last_aug_ai_call_at = 0.0
+                            self._pending_aug_ai = None
+                        self._last_live_match_sig = sig
+                        self.my_hero_id = live_hero
+                        self.ally_ids = live_allies
+                        if live_enemies or phase == "ChampSelect":
+                            self.enemy_ids = live_enemies
+                        if live_match_payload and live_enemies and self._ai_item_match_calls == 0:
+                            trigger_reason = "match_start"
+                        changed = True
+
+                if live_match_payload and live_match_payload.get("in_game"):
+                    self._live_miss_streak = 0
+                    self.live_match = live_match_payload
+                    me_live = live_match_payload.get("self") or {}
+                    curr_dead = bool(me_live.get("is_dead"))
+                    if curr_dead and not self._prev_is_dead and not trigger_reason:
+                        trigger_reason = "death"
+                    self._prev_is_dead = curr_dead
+
+                    gold_bucket = int(live_match_payload.get("current_gold") or 0) // 50
+                    all_p = [me_live] + list(live_match_payload.get("allies") or []) + list(live_match_payload.get("enemies") or [])
+                    items_sig = (
+                        gold_bucket,
+                        curr_dead,
+                        tuple(
+                            (
+                                p.get("hero_id"),
+                                (p.get("scores") or {}).get("kills", 0),
+                                (p.get("scores") or {}).get("deaths", 0),
+                                tuple(it.get("id") for it in (p.get("items") or [])),
+                            )
+                            for p in all_p
+                        ),
+                    )
+                    if items_sig != self._last_live_items_sig:
+                        self._last_live_items_sig = items_sig
+                        changed = True
+                elif phase in ("InGame", "InProgress"):
+                    # Tolerate brief 2999 timeout blips without wiping live state or _prev_is_dead
+                    self._live_miss_streak += 1
+                    if self._live_miss_streak >= LIVE_MISS_CLEAR_THRESHOLD and self.live_match is not None:
                         self.live_match = None
                         self._last_live_items_sig = None
                         self._prev_is_dead = False
                         changed = True
+                else:
+                    self._live_miss_streak = 0
+                    if self.live_match is not None:
+                        self.live_match = None
+                        self._last_live_items_sig = None
+                        self._prev_is_dead = False
+                        changed = True
+            else:
+                self._live_miss_streak = 0
+                if self.live_match is not None:
+                    self.live_match = None
+                    self._last_live_items_sig = None
+                    self._prev_is_dead = False
+                    changed = True
 
-                    if changed:
-                        self.bump()
-                if trigger_ai_items and self.ai_advisor.is_ready():
-                    self.trigger_ai_item_review(force=False)
+            if changed:
+                self.bump()
+        if trigger_reason and self.ai_advisor.is_ready():
+            self.trigger_ai_item_review(force=False, auto_reason=trigger_reason, now=ts)
+
+    def _riot_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                info = self.riot.poll()
+                self._process_riot_poll(info)
+                self.flush_pending_ai_augments()
             except Exception as exc:
                 log.debug("Riot poll error: %s", exc)
             self._stop_event.wait(1.8)
@@ -836,6 +1084,7 @@ class AppController:
 
                     if mode != "throttled":
                         self.ingest_detected_cards(matched)
+                self.flush_pending_ai_augments()
             except Exception as exc:
                 log.debug("OCR watcher error: %s", exc)
             self._stop_event.wait(sleep_s)
@@ -913,8 +1162,8 @@ class AppController:
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            eff_locale = "en_US" if self.ui_lang == "en" else self.client_locale
             if self._cached_eval is None:
-                eff_locale = "en_US" if self.ui_lang == "en" else self.client_locale
                 eval_data = evaluate_choices(
                     store=self.store,
                     my_hero_id=self.my_hero_id,
@@ -962,6 +1211,52 @@ class AppController:
                 augment_name=str(vp.get("augment_name") or ""),
             )
             cached_eval["evaluation"] = ev_obj
+
+            ai_advice = self.ai_advisor.get_snapshot_payload()
+            ai_item_slot = ai_advice.get("item")
+            if isinstance(ai_item_slot, dict) and isinstance(ai_item_slot.get("data"), dict):
+                rec_id = str(ai_item_slot["data"].get("recommended_item_id") or "").strip()
+                if rec_id:
+                    ia_obj = cached_eval.get("item_advice") or {}
+                    meta = self.store.resolve_item(rec_id)
+                    disp_name = self.store.get_localized_item_name(rec_id, eff_locale)[0]
+                    price_total = int(meta.get("price_total") or 0)
+                    gold_hint = ""
+                    affordable_now = False
+                    matched_entry = None
+                    np_entry = ia_obj.get("next_primary")
+                    if isinstance(np_entry, dict) and str(np_entry.get("id") or "") == rec_id:
+                        matched_entry = np_entry
+                    else:
+                        for alt in ia_obj.get("situational") or []:
+                            if isinstance(alt, dict) and str(alt.get("id") or "") == rec_id:
+                                matched_entry = alt
+                                break
+                    if matched_entry and isinstance(matched_entry.get("gold"), dict):
+                        gold_hint = str(matched_entry["gold"].get("gold_hint") or "")
+                        affordable_now = bool(matched_entry["gold"].get("affordable_now"))
+                    elif ia_obj.get("mode") == "live" and ia_obj.get("current_gold") is not None and price_total > 0:
+                        curr_g = int(ia_obj["current_gold"])
+                        if curr_g >= price_total:
+                            affordable_now = True
+                            gold_hint = "Can buy now" if self.ui_lang == "en" else "可直买"
+                        else:
+                            diff = price_total - curr_g
+                            gold_hint = f"Need {diff}g" if self.ui_lang == "en" else f"差 {diff}g"
+                    item_copy = dict(ai_item_slot)
+                    data_copy = dict(ai_item_slot["data"])
+                    data_copy["recommended_item"] = {
+                        "id": rec_id,
+                        "display_name": disp_name,
+                        "icon": meta.get("icon", ""),
+                        "fallback_icon": meta.get("fallback_icon", ""),
+                        "price_total": price_total,
+                        "gold_hint": gold_hint,
+                        "affordable_now": affordable_now,
+                    }
+                    item_copy["data"] = data_copy
+                    ai_advice = dict(ai_advice)
+                    ai_advice["item"] = item_copy
 
             return {
                 "version": self.version,
@@ -1013,7 +1308,7 @@ class AppController:
                 },
                 "game_status": dict(self.game_status),
                 "ocr_status": dict(self.ocr_status),
-                "ai_advice": self.ai_advisor.get_snapshot_payload(),
+                "ai_advice": ai_advice,
                 "state": {
                     "my_hero_id": self.my_hero_id,
                     "ally_ids": list(self.ally_ids),
@@ -1207,7 +1502,7 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             ctrl.bump()
             snap = ctrl.get_snapshot()
         if ctrl.ai_advisor.is_ready():
-            ctrl.trigger_ai_item_review(force=False)
+            ctrl.trigger_ai_item_review(force=False, auto_reason="augment_pick")
         return snap
 
     @app.post("/api/preset/{preset_key}")

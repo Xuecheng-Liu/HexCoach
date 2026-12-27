@@ -230,10 +230,18 @@ class VoiceManager:
                     eng = str(item.get("engine") or "index_tts").strip().lower()
                     gpt_rel = str(item.get("gpt_weights") or "")
                     sovits_rel = str(item.get("sovits_weights") or "")
+                    avatar = str(item.get("avatar") or "").strip()
+                    if not avatar:
+                        avatars_dir = Path(__file__).resolve().parent / "static" / "avatars"
+                        for ext in (".jpg", ".png", ".webp"):
+                            if (avatars_dir / f"{vid}{ext}").is_file():
+                                avatar = f"/static/avatars/{vid}{ext}"
+                                break
                     voices[vid] = {
                         "id": vid,
                         "name": str(item.get("name") or vid),
                         "badge": str(item.get("badge") or "🎙️"),
+                        "avatar": avatar,
                         "engine": eng,
                         "gpt_weights": str((ROOT_DIR / gpt_rel).resolve()) if gpt_rel else "",
                         "sovits_weights": str((ROOT_DIR / sovits_rel).resolve()) if sovits_rel else "",
@@ -272,6 +280,7 @@ class VoiceManager:
                     "id": vid,
                     "name": f.stem,
                     "badge": "🎤",
+                    "avatar": "",
                     "engine": "index_tts",
                     "gpt_weights": "",
                     "sovits_weights": "",
@@ -334,6 +343,7 @@ class VoiceManager:
                 "id": "browser",
                 "name": "浏览器默认语音",
                 "badge": "🌐",
+                "avatar": "",
                 "ref_exists": True,
                 "is_custom": False,
                 "actions_ready": 0,
@@ -350,6 +360,7 @@ class VoiceManager:
                 "id": vid,
                 "name": info["name"],
                 "badge": info["badge"],
+                "avatar": info.get("avatar", ""),
                 "engine": info.get("engine", "index_tts"),
                 "ref_exists": info["ref_exists"],
                 "is_custom": info["is_custom"],

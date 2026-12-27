@@ -11,9 +11,9 @@ import pytest
 import requests
 from fastapi.testclient import TestClient
 
-from hextool.ai_advisor import AIAdvisor
+from hextool.ai_advisor import AIAdvisor, estimate_cost_usd
 from hextool.data_store import DataStore
-from hextool.server import create_app
+from hextool.server import AppController, create_app
 
 
 @pytest.fixture(scope="module")
@@ -42,7 +42,8 @@ def test_config_masking_and_partial_update(tmp_path: Path, monkeypatch: pytest.M
     pub0 = adv.get_public_config()
     assert pub0["enabled"] is False
     assert pub0["has_api_key"] is False
-    assert pub0["model"] == "gemini-helium"
+    assert pub0["model"] == "gemini-3.5-flash-lite"
+    assert pub0["augment_auto_mode"] == "smart"
     assert "api_key" not in pub0
 
     pub1 = adv.update_config({"enabled": True, "provider": "gemini", "api_key": "AIzaSySecretTestKey9876"})
@@ -51,10 +52,11 @@ def test_config_masking_and_partial_update(tmp_path: Path, monkeypatch: pytest.M
     assert "SecretTestKey" not in pub1["api_key_masked"]
     assert "api_key" not in pub1
 
-    # Partial update without api_key preserves saved key
-    pub2 = adv.update_config({"model": "gemini-3.5-flash-lite"})
+    # Partial update without api_key preserves saved key and updates augment_auto_mode
+    pub2 = adv.update_config({"model": "gemini-helium", "augment_auto_mode": "once_per_round"})
     assert pub2["has_api_key"] is True
-    assert pub2["model"] == "gemini-3.5-flash-lite"
+    assert pub2["model"] == "gemini-helium"
+    assert pub2["augment_auto_mode"] == "once_per_round"
 
     # Clear key explicitly
     pub3 = adv.update_config({"clear_api_key": True})
@@ -200,3 +202,249 @@ def test_api_endpoints_expose_item_and_ai_advice(store: DataStore, tmp_path: Pat
     client.post("/api/ai/config", json={"enabled": False})
     r_bad = client.post("/api/ai/analyze", json={"scope": "items"})
     assert r_bad.status_code == 400
+
+
+def test_cache_key_dedup_and_usage_tracking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEXCOACH_AI_API_KEY", raising=False)
+    adv = AIAdvisor(config_path=tmp_path / "ai_config.json")
+    adv.update_config({"enabled": True, "provider": "gemini", "api_key": "test-gem-key"})
+
+    calls = {"n": 0}
+
+    def _fake_post(url: str, headers: dict, json: dict, timeout: float):
+        calls["n"] += 1
+        resp = MagicMock()
+        resp.ok = True
+        resp.json.return_value = {
+            "usage": {"total_input_tokens": 500, "total_output_tokens": 120},
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [{
+                        "type": "text",
+                        "text": '{"recommended_item_id": "3036", "override_statistical": false, "headline": "正常出装", "reasoning": "数据支持", "macro_plan": "补穿甲"}',
+                    }],
+                }
+            ],
+        }
+        return resp
+
+    monkeypatch.setattr(requests, "post", _fake_post)
+
+    stable_key = {"hero": "222", "picked": [], "my_items": ["3031"]}
+    assert adv.request_item_advice({"gold": 1200}, ["3036"], cache_key=stable_key) is True
+    assert _wait_not_loading(adv, "item")["status"] == "ready"
+
+    # Passive gold changed in context, but stable cache_key is identical -> cache hit!
+    assert adv.request_item_advice({"gold": 1450}, ["3036"], cache_key=stable_key) is False
+    assert calls["n"] == 1
+    usage = adv.get_public_config()["usage"]
+    assert usage["requests"] == 1
+    assert usage["cache_hits"] == 1
+    assert usage["input_tokens"] == 500
+    assert usage["output_tokens"] == 120
+    expected_usd = estimate_cost_usd("gemini-3.5-flash-lite", 500, 120)
+    assert expected_usd > 0
+    assert usage["estimated_usd"] == expected_usd
+
+    # Monthly usage persists across restarts in ai_usage.json
+    monthly = adv.get_public_config()["monthly_usage"]
+    assert monthly["requests"] == 1
+    assert monthly["cache_hits"] == 1
+    assert monthly["estimated_usd"] == expected_usd
+    assert (tmp_path / "ai_usage.json").is_file()
+
+    adv_reloaded = AIAdvisor(config_path=tmp_path / "ai_config.json")
+    monthly_reloaded = adv_reloaded.get_public_config()["monthly_usage"]
+    assert monthly_reloaded["requests"] == 1
+    assert monthly_reloaded["input_tokens"] == 500
+    assert monthly_reloaded["estimated_usd"] == expected_usd
+
+
+def test_ai_item_enrichment_and_game_time_context(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEXCOACH_AI_API_KEY", raising=False)
+    app = create_app(store=store, start_workers=False)
+    ctrl = app.state.controller
+    ctrl.ai_advisor = AIAdvisor(config_path=tmp_path / "ai_config.json", on_update=ctrl._on_ai_update)
+    ctrl.ai_advisor.update_config({"enabled": True, "provider": "gemini", "api_key": "test-gem-key"})
+
+    jinx = store.resolve_hero_id("Jinx") or "222"
+    enemy = store.resolve_hero_id("Orianna") or "61"
+    ctrl.my_hero_id = jinx
+    ctrl.enemy_ids = [enemy]
+    ctrl.live_match = {
+        "in_game": True,
+        "current_gold": 2500,
+        "game_time_sec": 725.0,
+        "self": {"hero_id": jinx, "is_dead": True, "level": 11, "scores": {"kills": 5, "deaths": 3, "assists": 7}, "items": []},
+        "allies": [],
+        "enemies": [{"hero_id": enemy, "level": 12, "scores": {"kills": 8, "deaths": 2, "assists": 5}, "items": [{"id": "6655"}]}],
+    }
+
+    ctx, _legal, cache_key = ctrl.build_ai_item_payload()
+    assert ctx["game_min"] == 12
+    assert ctx["self_kda"] == "5-3-7"
+    assert "game_min" not in cache_key
+    assert "self_kda" not in cache_key
+
+    # Inject a ready AI override pointing to 3102 (Banshee's Veil) and verify snapshot enrichment
+    ctrl.ai_advisor._item_state = {
+        "status": "ready",
+        "fingerprint": "fp-test-3102",
+        "updated_at": time.time(),
+        "latency_ms": 900,
+        "model": "gemini-3.5-flash-lite",
+        "error": "",
+        "data": {
+            "recommended_item_id": "3102",
+            "override_statistical": True,
+            "headline": "出女妖防秒杀",
+            "reasoning": "发条发育极好",
+            "macro_plan": "补爆发",
+        },
+    }
+    client = TestClient(app)
+    snap = client.get("/api/state").json()
+    rec_item = snap["ai_advice"]["item"]["data"].get("recommended_item")
+    assert rec_item is not None
+    assert rec_item["id"] == "3102"
+    assert rec_item["display_name"]
+    assert rec_item["icon"].startswith("http")
+    assert rec_item["price_total"] > 0
+    # Original cached dict inside AIAdvisor must not be mutated
+    assert "recommended_item" not in ctrl.ai_advisor._item_state["data"]
+
+
+def test_riot_blip_tolerance_and_death_cooldown(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEXCOACH_AI_API_KEY", raising=False)
+    ctrl = AppController(store=store, start_workers=False)
+    ctrl.ai_advisor = AIAdvisor(config_path=tmp_path / "ai_config.json", on_update=ctrl._on_ai_update)
+    ctrl.ai_advisor.update_config({"enabled": True, "provider": "gemini", "api_key": "test-gem-key"})
+
+    jinx = store.resolve_hero_id("Jinx") or "222"
+    ally = store.resolve_hero_id("Zed") or "238"
+    enemy = store.resolve_hero_id("Sion") or "14"
+
+    submitted_reasons: list[str] = []
+
+    def _fake_req(ctx, legal_ids, force=False, ui_lang="zh", cache_key=None):
+        submitted_reasons.append(f"call#{len(submitted_reasons) + 1}")
+        return True
+
+    monkeypatch.setattr(ctrl.ai_advisor, "request_item_advice", _fake_req)
+
+    def _make_poll(phase: str, is_dead: bool, gold: int, my_items: list[str], with_live: bool = True):
+        live = None
+        if with_live:
+            live = {
+                "in_game": True,
+                "current_gold": gold,
+                "self": {"hero_id": jinx, "is_dead": is_dead, "level": 6, "scores": {"kills": 1, "deaths": 1 if is_dead else 0, "assists": 0}, "items": [{"id": x} for x in my_items]},
+                "allies": [{"hero_id": ally, "level": 6, "scores": {"kills": 0, "deaths": 0, "assists": 0}, "items": []}],
+                "enemies": [{"hero_id": enemy, "level": 6, "scores": {"kills": 0, "deaths": 0, "assists": 0}, "items": []}],
+            }
+        return {
+            "connected": True,
+            "phase": phase,
+            "source": "live" if with_live else "lcu",
+            "my_hero_id": jinx,
+            "ally_ids": [ally],
+            "enemy_ids": [enemy],
+            "live_match": live,
+        }
+
+    # Match start fires once
+    ctrl._process_riot_poll(_make_poll("InGame", False, 1400, []), now=100.0)
+    assert len(submitted_reasons) == 1
+
+    # Player dies at t=110 (within 90s cooldown) -> skipped
+    ctrl._process_riot_poll(_make_poll("InGame", True, 1500, []), now=110.0)
+    assert len(submitted_reasons) == 1
+
+    # Transient 2999 timeout blips (1 and 2 polls) must NOT wipe live_match or reset _prev_is_dead
+    ctrl._process_riot_poll(_make_poll("InProgress", False, 0, [], with_live=False), now=112.0)
+    ctrl._process_riot_poll(_make_poll("InProgress", False, 0, [], with_live=False), now=114.0)
+    assert ctrl.live_match is not None
+    assert ctrl._prev_is_dead is True
+
+    # Recovers still dead at t=210 (past 90s cooldown) -> still not a new death transition
+    ctrl._process_riot_poll(_make_poll("InGame", True, 1550, []), now=210.0)
+    assert len(submitted_reasons) == 1
+
+    # Revives, then dies at t=220 with NO completed item change and gold < 2400 -> skipped
+    ctrl._process_riot_poll(_make_poll("InGame", False, 1600, []), now=215.0)
+    ctrl._process_riot_poll(_make_poll("InGame", True, 1800, []), now=220.0)
+    assert len(submitted_reasons) == 1
+
+    # Dies at t=240 with a completed item (3031 Infinity Edge) -> triggers!
+    ctrl._process_riot_poll(_make_poll("InGame", False, 2000, ["3031"]), now=230.0)
+    ctrl._process_riot_poll(_make_poll("InGame", True, 2000, ["3031"]), now=240.0)
+    assert len(submitted_reasons) == 2
+
+    # 3 consecutive misses DO clear live_match
+    ctrl._process_riot_poll(_make_poll("InProgress", False, 0, [], with_live=False), now=242.0)
+    ctrl._process_riot_poll(_make_poll("InProgress", False, 0, [], with_live=False), now=244.0)
+    assert ctrl.live_match is not None
+    ctrl._process_riot_poll(_make_poll("InProgress", False, 0, [], with_live=False), now=246.0)
+    assert ctrl.live_match is None
+
+
+def test_smart_augment_debounce_and_policy(store: DataStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HEXCOACH_AI_API_KEY", raising=False)
+    ctrl = AppController(store=store, start_workers=False)
+    ctrl.ai_advisor = AIAdvisor(config_path=tmp_path / "ai_config.json", on_update=ctrl._on_ai_update)
+    ctrl.ai_advisor.update_config({"enabled": True, "provider": "gemini", "api_key": "test-gem-key", "augment_auto_mode": "smart"})
+
+    aug_calls: list[list[str]] = []
+
+    def _fake_aug_req(ctx, legal_ids, force=False, ui_lang="zh", cache_key=None):
+        aug_calls.append(list(legal_ids))
+        return True
+
+    monkeypatch.setattr(ctrl.ai_advisor, "request_augment_advice", _fake_aug_req)
+
+    _, ha, _ = store.get_hero_band_stats(ctrl.my_hero_id, "all")
+    high_sample = [aid for aid, row in ha.items() if aid in store.augments and int(row.get("games", 0)) > 2000]
+    assert len(high_sample) >= 4
+    low_sample = [aid for aid in store.augments if int((ha.get(aid) or {}).get("games", 0)) < 100]
+
+    # Round 1 with NO picked augments and all high-sample cards -> smart mode SKIPS auto AI
+    ctrl.picked_augment_ids = []
+    ctrl.ingest_detected_cards(high_sample[:2], now=10.0)
+    # 2-card frame debounces 0.90s -> nothing yet at t=10.5
+    assert ctrl.flush_pending_ai_augments(now=10.5) is False
+    # 3rd card arrives at t=10.6 -> settles faster (0.35s)
+    ctrl.ingest_detected_cards(high_sample[:3], now=10.6)
+    assert ctrl.flush_pending_ai_augments(now=10.8) is False
+    assert ctrl.flush_pending_ai_augments(now=11.0) is False
+    assert len(aug_calls) == 0
+
+    # Picking >= 1 augment enables synergy check once per round
+    ctrl.picked_augment_ids = [high_sample[3]]
+    ctrl.ingest_detected_cards(high_sample[:2], now=20.0)
+    ctrl.ingest_detected_cards(high_sample[:3], now=20.1)
+    assert ctrl.flush_pending_ai_augments(now=20.5) is True
+    assert len(aug_calls) == 1
+
+    # Reroll to another high-sample card in the same round -> skipped (synergy check already ran)
+    ctrl.ingest_detected_cards([high_sample[0], high_sample[1], high_sample[2]], now=21.0)
+    assert ctrl.flush_pending_ai_augments(now=22.0) is False
+    assert len(aug_calls) == 1
+
+    # Low-sample / unseen card triggers even on round 1 with 0 picked augments
+    if low_sample:
+        ctrl.picked_augment_ids = []
+        ctrl.round_number += 1
+        ctrl.selection_active = False
+        ctrl.ingest_detected_cards([low_sample[0], high_sample[0], high_sample[1]], now=50.0)
+        assert ctrl.flush_pending_ai_augments(now=50.5) is True
+        assert len(aug_calls) == 2
+
+    # Manual mode never auto-triggers
+    ctrl.ai_advisor.update_config({"augment_auto_mode": "manual"})
+    ctrl.round_number += 1
+    ctrl.selection_active = False
+    ctrl.picked_augment_ids = [high_sample[3]]
+    ctrl.ingest_detected_cards(high_sample[:3], now=80.0)
+    assert ctrl.flush_pending_ai_augments(now=81.0) is False
+    assert len(aug_calls) == (2 if low_sample else 1)

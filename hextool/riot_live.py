@@ -87,6 +87,16 @@ class RiotLiveConnector:
         except Exception:
             pass
 
+        game_time_sec = 0.0
+        try:
+            r_gs = self._session.get(f"{LIVE_CLIENT_BASE}/gamestats", timeout=0.4)
+            if r_gs.ok:
+                gdata = r_gs.json()
+                if isinstance(gdata, dict):
+                    game_time_sec = max(0.0, round(float(gdata.get("gameTime") or 0.0), 1))
+        except Exception:
+            pass
+
         if not active_name:
             try:
                 r_active_name = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayername", timeout=0.5)
@@ -152,6 +162,7 @@ class RiotLiveConnector:
             "live_match": {
                 "in_game": True,
                 "current_gold": current_gold,
+                "game_time_sec": game_time_sec,
                 "self": self_player,
                 "allies": ally_players[:4],
                 "enemies": enemy_players[:5],

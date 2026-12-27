@@ -392,6 +392,17 @@ def test_voice_manager_registry_and_wav_stitching(store: DataStore, tmp_path) ->
     assert "taffy" in listed
     assert "custom_myvtuber" in listed
 
+    # Verify real bundled VTuber avatars exist locally and are exposed
+    from pathlib import Path
+    real_vm = VoiceManager()
+    avatars_dir = Path(__file__).resolve().parent.parent / "hextool" / "static" / "avatars"
+    real_voices = [v for v in real_vm.list_voices(store=store) if v["id"] != "browser" and not v["is_custom"]]
+    assert len(real_voices) >= 6
+    for rv in real_voices:
+        assert rv["avatar"].startswith("/static/avatars/"), rv
+        fname = rv["avatar"].split("/static/avatars/", 1)[1]
+        assert (avatars_dir / fname).is_file(), f"Missing avatar file for {rv['id']}: {fname}"
+
     # Seed pre-generated action + augment clips and verify zero-GPU stitching
     act_text = "直接选左卡"
     act_wav = packs_dir / "taffy" / "actions" / f"{text_hash(act_text)}.wav"
@@ -441,11 +452,11 @@ def test_voice_manager_registry_and_wav_stitching(store: DataStore, tmp_path) ->
 
 def test_taffy_persona_styling(store: DataStore) -> None:
     vm = VoiceManager()
-    # Taffy (谢谢喵 + 喵！)
-    assert vm.style_full_cue("taffy", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "关注永雏塔菲谢谢喵，直接锁左卡，返璞归真喵！"
-    assert vm.style_full_cue("taffy", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "先留住中卡保底别动哦，快去刷左卡和右卡，谢谢喵！"
-    assert vm.style_full_cue("taffy", "全自动语音播报已激活") == "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！"
-    assert vm.style_full_cue("taffy", "全部偏弱，把右卡也刷了搏一搏", action_text="全部偏弱，把右卡也刷了搏一搏") == "这波全员拉胯啦，把右卡也刷了搏一搏，谢谢喵！"
+    # Taffy (natural playful persona; intro gag only on activation, clean augment names without forced 喵)
+    assert vm.style_full_cue("taffy", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "别发呆啦，直接拿左卡，返璞归真"
+    assert vm.style_full_cue("taffy", "留中卡保底，先刷左卡和右卡", action_text="留中卡保底，先刷左卡和右卡") == "中卡先留着保底哦，快去刷左卡和右卡吧喵！"
+    assert vm.style_full_cue("taffy", "全自动语音播报已激活") == "关注永雏塔菲谢谢喵！语音播报已经准备好啦！"
+    assert vm.style_full_cue("taffy", "全部偏弱，把右卡也刷了搏一搏", action_text="全部偏弱，把右卡也刷了搏一搏") == "这波全员臭鱼烂虾呀，把右卡也刷了搏一搏吧！"
 
     # Azuma, Nana7mi, Hazel, Azusa & Nailv expressive natural personas
     assert vm.style_full_cue("azuma", "直接选左卡，返璞归真", action_text="直接选左卡", augment_name="返璞归真") == "别犹豫啦，直接锁左卡，返璞归真"
@@ -465,10 +476,10 @@ def test_taffy_persona_styling(store: DataStore) -> None:
 
     manifest = vm.build_manifest("taffy", store, "zh_MY", mode="core")
     texts = {m["text"] for m in manifest}
-    assert "关注永雏塔菲谢谢喵，直接锁左卡" in texts
-    assert "先留住左卡保底别动哦，快去刷中卡和右卡，谢谢喵！" in texts
-    assert "返璞归真喵！" in texts
-    assert "关注永雏塔菲谢谢喵！语音播报，已经准备好啦，谢谢喵！" in texts
+    assert "别发呆啦，直接拿左卡" in texts
+    assert "左卡先留着保底哦，快去刷中卡和右卡吧喵！" in texts
+    assert "返璞归真" in texts
+    assert "关注永雏塔菲谢谢喵！语音播报已经准备好啦！" in texts
 
 
 def test_english_ui_mode_and_state_persistence(store: DataStore, tmp_path) -> None:

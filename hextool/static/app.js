@@ -22,6 +22,8 @@ const state = {
   pickerMode: null,
   aiConfig: null,
   clearKeyOnSave: false,
+  lastBuyAlertKey: "",
+  lastAiOverrideFp: "",
 };
 
 const I18N = {
@@ -107,7 +109,7 @@ const I18N = {
     rarity_prismatic: "棱彩 Prismatic",
     ai_modal_title: "🤖 云端 AI 参谋设置（0 本地显存占用）",
     ai_modal_intro:
-      "统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 阵亡 / 拿新海克斯 / 识别出新卡</strong>时异步介入，严格基于真实战局数据与 tooltip 给出纠偏、新卡评估与联动预警。",
+      "统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 拿新海克斯 / 冷却≥90s且成装变化时阵亡 / 新卡或低样本海克斯</strong>时异步介入（已剔除金币抖动重复请求）。",
     ai_enable_label: "启用云端 AI 异步战术参谋",
     ai_provider_label: "接口协议 (Provider)",
     ai_provider_gemini: "Google Gemini (推荐 · Interactions API)",
@@ -115,6 +117,12 @@ const I18N = {
     ai_preset_label: "推荐模型预设",
     ai_model_label: "模型 ID (Model)",
     ai_base_url_label: "Base URL（留空使用官方默认）",
+    ai_aug_mode_label: "海克斯 AI 自动触发策略",
+    ai_aug_mode_smart: "智能省流：仅新卡/低样本或已有海克斯看联动时自动（推荐）",
+    ai_aug_mode_once: "每轮一次：防抖后自动 1 次（换卡不重调）",
+    ai_aug_mode_manual: "纯手动：仅点击「AI 复核海克斯」时调用（最省流量）",
+    ai_usage_line: "本次运行：{req} 次 · 缓存命中 {hits} 次 · {tin} in / {tout} out tokens · 约 ${usd}",
+    ai_usage_month_line: "本月累计 ({m})：{req} 次 · 缓存 {hits} 次 · 约 ${usd} / $10.00",
     ai_key_label: "API Key（仅保存在本地 <code>data_cache/ai_config.json</code>，已加入 .gitignore）",
     ai_key_placeholder: "粘贴你的 API Key（留空则保留已保存的 Key）",
     ai_clear_key: "清除 Key",
@@ -160,6 +168,7 @@ const I18N = {
     ai_review_macro: "路线思路：",
     ai_review_err: "⚠️ AI 暂未响应（已自动回落纯统计引擎）：",
     ai_override_fmt: "建议调整为主推 ID {id}",
+    ai_override_pick: "建议改出",
     ai_testing: "⏳ 正在测试云端模型连通性...",
     ai_test_ok: "✅ 连接成功！{m} · 延迟 {ms}ms · {msg}",
     ai_test_err: "❌ {msg}",
@@ -263,7 +272,7 @@ const I18N = {
     rarity_prismatic: "Prismatic",
     ai_modal_title: "🤖 Cloud AI Advisor Settings (0 Local VRAM)",
     ai_modal_intro:
-      "The statistical engine always responds first. When enabled, the cloud model asynchronously runs on <strong>game start / death / new augment / new cards</strong> using grounded live stats and real tooltips.",
+      "The statistical engine always responds first. When enabled, the cloud model asynchronously runs on <strong>game start / new augment / death (≥90s cooldown + completed item change) / new or low-sample augments</strong>.",
     ai_enable_label: "Enable Cloud AI Async Tactical Advisor",
     ai_provider_label: "Provider",
     ai_provider_gemini: "Google Gemini (Recommended · Interactions API)",
@@ -271,6 +280,12 @@ const I18N = {
     ai_preset_label: "Model Preset",
     ai_model_label: "Model ID",
     ai_base_url_label: "Base URL (leave blank for default)",
+    ai_aug_mode_label: "Augment AI Auto-Trigger Mode",
+    ai_aug_mode_smart: "Smart: auto only on new/low-sample cards or synergy checks (Recommended)",
+    ai_aug_mode_once: "Once per round: single debounced call (skip rerolls)",
+    ai_aug_mode_manual: "Manual only: click 'AI Check Augments' button (Lowest cost)",
+    ai_usage_line: "Session: {req} reqs · {hits} cache hits · {tin} in / {tout} out tokens · est. ${usd}",
+    ai_usage_month_line: "Month ({m}): {req} reqs · {hits} hits · est. ${usd} / $10.00",
     ai_key_label: "API Key (stored locally in <code>data_cache/ai_config.json</code>, gitignored)",
     ai_key_placeholder: "Paste your API Key (blank keeps existing key)",
     ai_clear_key: "Clear Key",
@@ -316,6 +331,7 @@ const I18N = {
     ai_review_macro: "Plan: ",
     ai_review_err: "⚠️ AI unavailable (using statistical engine): ",
     ai_override_fmt: "Suggests item ID {id}",
+    ai_override_pick: "Switch to",
     ai_testing: "⏳ Testing cloud connection...",
     ai_test_ok: "✅ Connected! {m} · {ms}ms · {msg}",
     ai_test_err: "❌ {msg}",
@@ -586,6 +602,31 @@ async function speakCue(text, force = false, voiceParts = null) {
   speakBrowserFallback(text);
 }
 
+function renderVoiceAvatar(voice, cls = "voice-avatar-sm") {
+  if (voice && voice.avatar) {
+    return `<img class="${cls}" src="${escapeHtml(voice.avatar)}" alt="${escapeHtml(voice.name || "")}" loading="lazy" />`;
+  }
+  const fallback = (voice && voice.badge) || "🌐";
+  return `<span class="${cls} voice-avatar-fallback">${escapeHtml(fallback)}</span>`;
+}
+
+function formatVoiceCoverage(v) {
+  if (!v || v.id === "browser") return "";
+  if (!v.ready) {
+    return state.uiLang === "en" ? " (not built)" : " (未生成)";
+  }
+  return state.uiLang === "en"
+    ? ` (${v.actions_ready}+${v.augments_ready})`
+    : ` (${v.actions_ready}词+${v.augments_ready}卡)`;
+}
+
+function closeVoicePicker() {
+  const menu = document.getElementById("voicePickerMenu");
+  const btn = document.getElementById("btnVoicePicker");
+  if (menu) menu.classList.add("hidden");
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
 function renderVoiceControls(vs) {
   if (!vs) return;
   state.voiceId = vs.voice_id || "browser";
@@ -599,29 +640,57 @@ function renderVoiceControls(vs) {
     speedSel.value = hasOpt ? String(Number(valStr)) : "1";
   }
 
-  const sel = document.getElementById("selVoice");
-  if (sel) {
-    const voices = vs.voices || [];
+  const voices = vs.voices || [];
+  const activeVoice = voices.find((v) => v.id === state.voiceId) || voices[0] || {
+    id: "browser",
+    name: t("voice_browser"),
+    badge: "🌐",
+    avatar: "",
+  };
+
+  const pickerAvatarEl = document.getElementById("voicePickerAvatar");
+  const pickerLabelEl = document.getElementById("voicePickerLabel");
+  if (pickerAvatarEl) {
+    pickerAvatarEl.innerHTML = renderVoiceAvatar(activeVoice, "voice-avatar-sm");
+  }
+  if (pickerLabelEl) {
+    const labelName = activeVoice.id === "browser" ? t("voice_browser") : activeVoice.name;
+    pickerLabelEl.textContent = `${labelName}${formatVoiceCoverage(activeVoice)}`;
+  }
+
+  const testAvatarEl = document.getElementById("btnTestVoiceAvatar");
+  if (testAvatarEl) {
+    testAvatarEl.innerHTML = activeVoice.avatar ? renderVoiceAvatar(activeVoice, "voice-avatar-btn") : "";
+  }
+
+  const menuEl = document.getElementById("voicePickerMenu");
+  if (menuEl) {
     const signature =
-      `${state.uiLang}|` +
+      `${state.uiLang}|${state.voiceId}|` +
       voices
-        .map((v) => `${v.id}:${v.actions_ready}/${v.augments_ready}`)
+        .map((v) => `${v.id}:${v.avatar || ""}:${v.actions_ready}/${v.augments_ready}`)
         .join("|");
-    if (sel.dataset.sig !== signature) {
-      sel.dataset.sig = signature;
-      sel.innerHTML = voices
+    if (menuEl.dataset.sig !== signature) {
+      menuEl.dataset.sig = signature;
+      menuEl.innerHTML = voices
         .map((v) => {
-          const cov =
-            v.id === "browser"
-              ? ""
-              : v.ready
-              ? (state.uiLang === "en" ? ` (${v.actions_ready}+${v.augments_ready})` : ` (${v.actions_ready}词+${v.augments_ready}卡)`)
-              : (state.uiLang === "en" ? " (not built)" : " (未生成)");
-          return `<option value="${escapeHtml(v.id)}">${escapeHtml(v.badge || "")} ${escapeHtml(v.id === "browser" ? t("voice_browser") : v.name)}${cov}</option>`;
+          const isAct = v.id === state.voiceId;
+          const displayName = v.id === "browser" ? t("voice_browser") : v.name;
+          const covText = formatVoiceCoverage(v).replace(/^\s*\(|\)\s*$/g, "");
+          const covLine = v.id === "browser"
+            ? (state.uiLang === "en" ? "Built-in browser TTS" : "浏览器内置语音")
+            : (covText || "");
+          return `
+            <button type="button" class="voice-option ${isAct ? "active" : ""}" role="option" aria-selected="${isAct}" data-voice-id="${escapeHtml(v.id)}">
+              ${renderVoiceAvatar(v, "voice-avatar-md")}
+              <span class="voice-opt-meta">
+                <span class="voice-opt-name">${escapeHtml(displayName)}</span>
+                ${covLine ? `<span class="voice-opt-cov">${escapeHtml(covLine)}</span>` : ""}
+              </span>
+            </button>`;
         })
         .join("");
     }
-    sel.value = state.voiceId;
   }
 
   const chkLive = document.getElementById("chkLiveTts");
@@ -891,6 +960,10 @@ function renderSnapshot(snap) {
   const btnAiAug = document.getElementById("btnAiAnalyzeAugs");
   if (btnAiAug) {
     btnAiAug.classList.toggle("hidden", !ai.ready);
+  }
+  const aiModalEl = document.getElementById("aiModal");
+  if (aiModalEl && !aiModalEl.classList.contains("hidden") && (ai.usage || ai.monthly_usage)) {
+    renderAiUsageStats(ai.usage, ai.monthly_usage);
   }
 
   // Augment Cards Arena (Eye-level!) with optional slow-track AI notes
@@ -1191,10 +1264,18 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
     aiBoxEl.innerHTML = t("ai_review_loading", { m: escapeHtml(aiItemState.model || "") });
   } else if (aiItemState && aiItemState.status === "ready" && aiItemState.data) {
     const ad = aiItemState.data;
-    const overrideNote =
-      ad.override_statistical && ad.recommended_item_id
-        ? `<span class="ai-override-pill">${t("ai_override_fmt", { id: escapeHtml(ad.recommended_item_id) })}</span>`
-        : "";
+    let overrideNote = "";
+    if (ad.override_statistical && ad.recommended_item_id) {
+      const ri = ad.recommended_item;
+      if (ri && ri.display_name) {
+        const gHint = ri.gold_hint
+          ? `<span class="ai-override-gold ${ri.affordable_now ? "" : "need"}">${escapeHtml(ri.gold_hint)}</span>`
+          : "";
+        overrideNote = `<span class="ai-override-chip">${renderItemIcon(ri, "item-icon-xs")}<span>${t("ai_override_pick")} ${escapeHtml(ri.display_name)}</span>${gHint}</span>`;
+      } else {
+        overrideNote = `<span class="ai-override-pill">${t("ai_override_fmt", { id: escapeHtml(ad.recommended_item_id) })}</span>`;
+      }
+    }
     aiBoxEl.classList.remove("hidden");
     aiBoxEl.className = "ai-callout ready";
     aiBoxEl.innerHTML = `
@@ -1299,6 +1380,42 @@ function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
 
   bodyEl.innerHTML = parts.join("");
   renderCoreBuilds(ia.core_routes || fallbackBuilds || [], hero);
+
+  // Subtle fountain buy-ready & AI-override visual flash (+ optional chime)
+  let shouldFlash = false;
+  if (isLive && ia.self_status?.is_dead && ia.next_primary?.gold?.affordable_now) {
+    const buyKey = `buy:${ia.next_primary.id}:${ia.self_status.scores?.deaths || 0}`;
+    if (buyKey !== state.lastBuyAlertKey) {
+      state.lastBuyAlertKey = buyKey;
+      shouldFlash = true;
+    }
+  }
+  if (
+    aiItemState?.status === "ready" &&
+    aiItemState?.data?.override_statistical &&
+    aiItemState.fingerprint &&
+    aiItemState.fingerprint !== state.lastAiOverrideFp
+  ) {
+    if (state.lastAiOverrideFp !== "") {
+      shouldFlash = true;
+    }
+    state.lastAiOverrideFp = aiItemState.fingerprint;
+  }
+  if (shouldFlash) {
+    triggerItemCardAlert();
+  }
+}
+
+function triggerItemCardAlert() {
+  const card = document.getElementById("itemAdvisorCard");
+  if (card) {
+    card.classList.remove("buy-alert-flash");
+    void card.offsetWidth;
+    card.classList.add("buy-alert-flash");
+  }
+  if (state.voiceEnabled && state.audioUnlocked) {
+    playChime();
+  }
 }
 
 function renderCoreBuilds(builds, hero) {
@@ -1328,9 +1445,39 @@ function renderCoreBuilds(builds, hero) {
 
 /* ---------------- AI Settings Modal ---------------- */
 
+function formatUsd(val) {
+  const n = Number(val || 0);
+  return n < 0.01 ? n.toFixed(4) : n.toFixed(3);
+}
+
+function renderAiUsageStats(usage, monthly = null) {
+  const el = document.getElementById("aiUsageStats");
+  if (!el || !usage) return;
+  const lines = [
+    t("ai_usage_line", {
+      req: Number(usage.requests || 0).toLocaleString(),
+      hits: Number(usage.cache_hits || 0).toLocaleString(),
+      tin: Number(usage.input_tokens || 0).toLocaleString(),
+      tout: Number(usage.output_tokens || 0).toLocaleString(),
+      usd: formatUsd(usage.estimated_usd),
+    }),
+  ];
+  if (monthly && monthly.month) {
+    lines.push(
+      t("ai_usage_month_line", {
+        m: monthly.month,
+        req: Number(monthly.requests || 0).toLocaleString(),
+        hits: Number(monthly.cache_hits || 0).toLocaleString(),
+        usd: formatUsd(monthly.estimated_usd),
+      })
+    );
+  }
+  el.textContent = lines.join("\n");
+}
+
 function populateAiModelPresets(provider, currentModel = "") {
   const presets = state.aiConfig?.presets || {
-    gemini: ["gemini-helium", "gemini-3.5-flash-lite", "gemini-4-neon"],
+    gemini: ["gemini-3.5-flash-lite", "gemini-helium", "gemini-4-neon"],
     openai_compatible: ["deepseek-chat", "gpt-4o-mini"],
   };
   const list = presets[provider] || presets.gemini || [];
@@ -1357,8 +1504,11 @@ async function openAiModal() {
     document.getElementById("chkAiEnabled").checked = Boolean(cfg.enabled);
     document.getElementById("selAiProvider").value = cfg.provider || "gemini";
     populateAiModelPresets(cfg.provider || "gemini", cfg.model || "");
-    document.getElementById("inpAiModel").value = cfg.model || "gemini-helium";
+    document.getElementById("inpAiModel").value = cfg.model || "gemini-3.5-flash-lite";
     document.getElementById("inpAiBaseUrl").value = cfg.base_url || "";
+    const augModeSel = document.getElementById("selAiAugmentMode");
+    if (augModeSel) augModeSel.value = cfg.augment_auto_mode || "smart";
+    renderAiUsageStats(cfg.usage || {}, cfg.monthly_usage || null);
     document.getElementById("aiKeyStatusHint").textContent = cfg.has_api_key
       ? (state.uiLang === "en"
           ? `✅ Saved key: ${cfg.api_key_masked} (local only, gitignored)`
@@ -1404,11 +1554,13 @@ async function testAiConnection() {
 }
 
 async function saveAiConfig() {
+  const augModeSel = document.getElementById("selAiAugmentMode");
   const payload = {
     enabled: document.getElementById("chkAiEnabled").checked,
     provider: document.getElementById("selAiProvider").value,
     model: document.getElementById("inpAiModel").value.trim(),
     base_url: document.getElementById("inpAiBaseUrl").value.trim(),
+    augment_auto_mode: augModeSel ? augModeSel.value : "smart",
     clear_api_key: state.clearKeyOnSave,
   };
   const keyVal = document.getElementById("inpAiApiKey").value.trim();
@@ -1686,16 +1838,35 @@ async function init() {
     }
   });
 
-  document.getElementById("selVoice").addEventListener("change", async (e) => {
-    const nextVid = e.target.value;
-    state.audioUnlocked = true;
-    await updateBackendState({ voice_id: nextVid });
-    const vObj = (state.snapshot?.voice_status?.voices || []).find((v) => v.id === nextVid);
-    const cue = state.snapshot?.evaluation?.voice_cue || vObj?.preview_text || "全自动语音播报已激活";
-    const parts = state.snapshot?.evaluation?.voice_parts || null;
-    speakCue(cue, true, parts);
-    showToast(`已切换声线：${vObj ? vObj.badge + " " + vObj.name : nextVid}`);
-  });
+  const btnVoicePicker = document.getElementById("btnVoicePicker");
+  const voicePickerMenu = document.getElementById("voicePickerMenu");
+  if (btnVoicePicker && voicePickerMenu) {
+    btnVoicePicker.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = voicePickerMenu.classList.contains("hidden");
+      voicePickerMenu.classList.toggle("hidden", !willOpen);
+      btnVoicePicker.setAttribute("aria-expanded", String(willOpen));
+    });
+    voicePickerMenu.addEventListener("click", async (e) => {
+      const opt = e.target.closest(".voice-option");
+      if (!opt) return;
+      const nextVid = opt.dataset.voiceId;
+      closeVoicePicker();
+      if (!nextVid) return;
+      state.audioUnlocked = true;
+      await updateBackendState({ voice_id: nextVid });
+      const vObj = (state.snapshot?.voice_status?.voices || []).find((v) => v.id === nextVid);
+      const cue = state.snapshot?.evaluation?.voice_cue || vObj?.preview_text || "全自动语音播报已激活";
+      const parts = state.snapshot?.evaluation?.voice_parts || null;
+      speakCue(cue, true, parts);
+      showToast(`已切换声线：${vObj ? vObj.name : nextVid}`);
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#voicePicker")) {
+        closeVoicePicker();
+      }
+    });
+  }
 
   document.getElementById("selVoiceSpeed").addEventListener("change", async (e) => {
     const spd = Number(e.target.value) || 1.0;
@@ -1887,6 +2058,7 @@ async function init() {
     if (e.key === "Escape") {
       closePicker();
       closeAiModal();
+      closeVoicePicker();
     }
   });
 
