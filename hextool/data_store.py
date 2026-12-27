@@ -51,6 +51,7 @@ STATS_FILES_WANTED: tuple[str, ...] = (
     "bands/casual/hero_augments.json",
     "core_builds.json",
     "hero_augment_items.json",
+    "hero_items.json",
     "item_metadata.json",
 )
 
@@ -62,6 +63,10 @@ AUX_TARGETS: tuple[tuple[str, str, bool], ...] = (
     ("cherry_augments_zh_my.json", f"{CDRAGON_GLOBAL_BASE}/zh_my/v1/cherry-augments.json", False),
     ("cherry_augments_zh_tw.json", f"{CDRAGON_GLOBAL_BASE}/zh_tw/v1/cherry-augments.json", False),
     ("cherry_augments_zh_cn.json", f"{CDRAGON_GLOBAL_BASE}/zh_cn/v1/cherry-augments.json", False),
+    ("items_en.json", f"{CDRAGON_GLOBAL_BASE}/default/v1/items.json", False),
+    ("items_zh_my.json", f"{CDRAGON_GLOBAL_BASE}/zh_my/v1/items.json", False),
+    ("items_zh_tw.json", f"{CDRAGON_GLOBAL_BASE}/zh_tw/v1/items.json", False),
+    ("items_zh_cn.json", f"{CDRAGON_GLOBAL_BASE}/zh_cn/v1/items.json", False),
 )
 
 RARITY_FIX: dict[str, str] = {
@@ -163,6 +168,7 @@ class DataStore:
         self.hero_augment_stats: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
         self.core_builds: dict[str, list[dict[str, Any]]] = {}
         self.destiny_items: dict[str, Any] = {}
+        self.hero_items: dict[str, dict[str, dict[str, Any]]] = {}
         self.items: dict[str, dict[str, Any]] = {}
 
     def _migrate_legacy_aux_dir(self) -> None:
@@ -503,6 +509,15 @@ class DataStore:
                     out[str(entry["id"])] = entry
         return out
 
+    @staticmethod
+    def _index_cdragon_items(raw_list: Any) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_list, list):
+            for entry in raw_list:
+                if isinstance(entry, dict) and entry.get("id") is not None:
+                    out[str(entry["id"])] = entry
+        return out
+
     def load(self) -> None:
         self.latest = self._read_json(self.stats_dir / "latest.json", {})
         self.meta = self._read_json(self.stats_dir / "meta.json", {})
@@ -572,19 +587,82 @@ class DataStore:
         }
         self.core_builds = self._read_json(self.stats_dir / "core_builds.json", {})
         self.destiny_items = self._read_json(self.stats_dir / "hero_augment_items.json", {})
+        self.hero_items = self._read_json(self.stats_dir / "hero_items.json", {})
 
-        # Items metadata
+        # Items metadata merged with 4-locale CommunityDragon items.json
         raw_items = self._read_json(self.stats_dir / "item_metadata.json", {})
         sb_items = sb.get("items") or {}
+        cd_items_en = self._index_cdragon_items(self._read_json(self.aux_dir / "items_en.json", []))
+        cd_items_my = self._index_cdragon_items(self._read_json(self.aux_dir / "items_zh_my.json", []))
+        cd_items_tw = self._index_cdragon_items(self._read_json(self.aux_dir / "items_zh_tw.json", []))
+        cd_items_cn = self._index_cdragon_items(self._read_json(self.aux_dir / "items_zh_cn.json", []))
+
         self.items = {}
-        for iid in set(raw_items) | set(sb_items):
-            ri = raw_items.get(iid) or {}
-            si = sb_items.get(iid) or {}
-            self.items[str(iid)] = {
-                "id": str(iid),
-                "name_cn": ri.get("name") or si.get("name") or str(iid),
-                "icon": f"{DDRAGON_BASE}/cdn/{self.ddragon_version}/img/item/{iid}.png",
-                "fallback_icon": ri.get("icon") or si.get("icon") or "",
+        for iid in set(raw_items) | set(sb_items) | set(cd_items_en):
+            sid = str(iid)
+            ri = raw_items.get(sid) or {}
+            si = sb_items.get(sid) or {}
+            ce = cd_items_en.get(sid) or {}
+            cm = cd_items_my.get(sid) or {}
+            ct = cd_items_tw.get(sid) or {}
+            cc = cd_items_cn.get(sid) or {}
+
+            name_cn = (
+                ri.get("name")
+                or cc.get("name")
+                or si.get("name")
+                or cm.get("name")
+                or ce.get("name")
+                or sid
+            )
+            name_my = cm.get("name") or name_cn
+            name_tw = ct.get("name") or name_my
+            name_en = ce.get("name") or name_cn
+
+            price_total = int(ri.get("total") or ce.get("priceTotal") or 0)
+            price_combine = int(ce.get("price") or 0)
+            from_ids = [str(x) for x in (ce.get("from") or [])]
+            into_ids = [str(x) for x in (ri.get("into") or ce.get("to") or [])]
+            types = [str(t) for t in (ri.get("types") or ce.get("categories") or [])]
+            is_boot = "Boots" in types
+            category = str(
+                ri.get("category")
+                or ("complete_equipment" if (price_total >= 2000 and not into_ids and not is_boot) else "other")
+            )
+            is_completed = (category == "complete_equipment") and (not is_boot)
+
+            cd_icon_path = str(ce.get("iconPath") or "")
+            if cd_icon_path.startswith("/lol-game-data/assets/"):
+                rel_asset = cd_icon_path[len("/lol-game-data/assets/"):].lower()
+                cdragon_icon = f"{CDRAGON_GLOBAL_BASE}/default/{rel_asset}"
+            else:
+                cdragon_icon = ""
+
+            dd_icon = f"{DDRAGON_BASE}/cdn/{self.ddragon_version}/img/item/{sid}.png"
+            ri_icon = str(ri.get("icon") or si.get("icon") or "")
+            if len(sid) == 4 and sid.isdigit():
+                icon_url = dd_icon
+                fallback_icon = ri_icon or cdragon_icon
+            else:
+                icon_url = ri_icon or cdragon_icon or dd_icon
+                fallback_icon = cdragon_icon or ri_icon
+
+            self.items[sid] = {
+                "id": sid,
+                "name_cn": str(name_cn),
+                "name_my": str(name_my),
+                "name_tw": str(name_tw),
+                "name_en": str(name_en),
+                "price_total": price_total,
+                "price_combine": price_combine,
+                "from_ids": from_ids,
+                "into_ids": into_ids,
+                "types": types,
+                "is_boot": is_boot,
+                "category": category,
+                "is_completed": is_completed,
+                "icon": icon_url,
+                "fallback_icon": fallback_icon,
             }
 
         # Index Data Dragon champions by numeric key
@@ -767,6 +845,60 @@ class DataStore:
             s = s.split("_")[-1]
         nk = _norm_lookup_key(s)
         return self.hero_key_index.get(nk)
+
+    def resolve_item(self, item_id: str | int) -> dict[str, Any]:
+        """Resolve item metadata by ID, with fallback for 6-digit ARAM/mode prefixes (12/22/32xxxx)."""
+        sid = str(item_id).strip()
+        if sid in self.items:
+            return self.items[sid]
+        if len(sid) == 6 and sid.isdigit() and sid[:2] in ("12", "22", "32"):
+            base_id = sid[2:]
+            if base_id in self.items:
+                base = dict(self.items[base_id])
+                base["id"] = sid
+                return base
+        return {
+            "id": sid,
+            "name_cn": sid,
+            "name_my": sid,
+            "name_tw": sid,
+            "name_en": sid,
+            "price_total": 0,
+            "price_combine": 0,
+            "from_ids": [],
+            "into_ids": [],
+            "types": [],
+            "is_boot": False,
+            "category": "other",
+            "is_completed": False,
+            "icon": f"{DDRAGON_BASE}/cdn/{self.ddragon_version}/img/item/{sid}.png",
+            "fallback_icon": "",
+        }
+
+    def get_localized_item_name(self, item_id: str | int, locale: str = "zh_MY") -> tuple[str, str]:
+        """Return (primary_screen_name, secondary_reference_name) matching client locale."""
+        item = self.resolve_item(item_id)
+        loc = (locale or "zh_MY").strip()
+        n_cn = item.get("name_cn") or item["id"]
+        n_my = item.get("name_my") or n_cn
+        n_tw = item.get("name_tw") or n_my
+        n_en = item.get("name_en") or n_cn
+
+        if loc == "zh_TW":
+            primary = n_tw
+        elif loc == "zh_CN":
+            primary = n_cn
+        elif loc == "en_US":
+            primary = n_en
+        else:
+            primary = n_my
+
+        extras: list[str] = []
+        if n_cn and n_cn != primary:
+            extras.append(f"国服: {n_cn}")
+        if n_en and n_en != primary:
+            extras.append(n_en)
+        return primary, " · ".join(extras)
 
     def get_hero_band_stats(self, hero_id: str, band: str = "all") -> tuple[dict[str, Any], dict[str, dict[str, Any]], str]:
         """Return (hero_summary, hero_augments_map, actual_band_used)."""

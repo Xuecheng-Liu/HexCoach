@@ -68,13 +68,33 @@ class RiotLiveConnector:
             return None
 
         active_name = ""
+        current_gold = 0
+        active_level = 0
         try:
-            r_active = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayername", timeout=0.5)
+            r_active = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayer", timeout=0.5)
             if r_active.ok:
-                val = r_active.json()
-                active_name = str(val) if val else ""
+                adata = r_active.json()
+                if isinstance(adata, dict):
+                    active_name = str(adata.get("riotId") or adata.get("summonerName") or "")
+                    try:
+                        current_gold = max(0, int(round(float(adata.get("currentGold") or 0))))
+                    except (TypeError, ValueError):
+                        current_gold = 0
+                    try:
+                        active_level = int(adata.get("level") or 0)
+                    except (TypeError, ValueError):
+                        active_level = 0
         except Exception:
             pass
+
+        if not active_name:
+            try:
+                r_active_name = self._session.get(f"{LIVE_CLIENT_BASE}/activeplayername", timeout=0.5)
+                if r_active_name.ok:
+                    val = r_active_name.json()
+                    active_name = str(val) if val else ""
+            except Exception:
+                pass
 
         active_norm = _norm_riot_name(active_name)
         me_entry: dict[str, Any] | None = None
@@ -97,20 +117,28 @@ class RiotLiveConnector:
             me_entry = players[0]
 
         my_team_code = me_entry.get("team", "ORDER")
-        my_hero_id = self._resolve_player_hero(me_entry)
+        self_player = self._parse_live_player(me_entry, "self")
+        if self_player and active_level and not self_player.get("level"):
+            self_player["level"] = active_level
+        my_hero_id = self_player["hero_id"] if self_player else None
         ally_ids: list[str] = []
         enemy_ids: list[str] = []
+        ally_players: list[dict[str, Any]] = []
+        enemy_players: list[dict[str, Any]] = []
 
         for p in players:
             if not isinstance(p, dict) or p is me_entry:
                 continue
-            hid = self._resolve_player_hero(p)
-            if not hid:
+            is_ally = p.get("team") == my_team_code
+            parsed = self._parse_live_player(p, "ally" if is_ally else "enemy")
+            if not parsed or not parsed.get("hero_id"):
                 continue
-            if p.get("team") == my_team_code:
-                ally_ids.append(hid)
+            if is_ally:
+                ally_ids.append(parsed["hero_id"])
+                ally_players.append(parsed)
             else:
-                enemy_ids.append(hid)
+                enemy_ids.append(parsed["hero_id"])
+                enemy_players.append(parsed)
 
         return {
             "connected": True,
@@ -121,6 +149,49 @@ class RiotLiveConnector:
             "ally_ids": ally_ids[:4],
             "enemy_ids": enemy_ids[:5],
             "bench_hero_ids": [],
+            "live_match": {
+                "in_game": True,
+                "current_gold": current_gold,
+                "self": self_player,
+                "allies": ally_players[:4],
+                "enemies": enemy_players[:5],
+            },
+        }
+
+    def _parse_live_player(self, player: dict[str, Any], role: str) -> dict[str, Any] | None:
+        hid = self._resolve_player_hero(player)
+        if not hid:
+            return None
+        scores_raw = player.get("scores") if isinstance(player.get("scores"), dict) else {}
+        items_out: list[dict[str, Any]] = []
+        for it in player.get("items") or []:
+            if not isinstance(it, dict) or it.get("itemID") is None:
+                continue
+            try:
+                iid = str(int(it["itemID"]))
+            except (TypeError, ValueError):
+                iid = str(it["itemID"]).strip()
+            if not iid or iid == "0":
+                continue
+            items_out.append({
+                "id": iid,
+                "count": int(it.get("count") or 1),
+                "price": int(it.get("price") or 0),
+                "slot": int(it.get("slot") or 0),
+            })
+        return {
+            "hero_id": hid,
+            "team": role,
+            "riot_id": str(player.get("riotId") or player.get("summonerName") or ""),
+            "level": int(player.get("level") or 0),
+            "is_dead": bool(player.get("isDead", False)),
+            "respawn_timer": round(float(player.get("respawnTimer") or 0.0), 1),
+            "scores": {
+                "kills": int(scores_raw.get("kills") or 0),
+                "deaths": int(scores_raw.get("deaths") or 0),
+                "assists": int(scores_raw.get("assists") or 0),
+            },
+            "items": items_out,
         }
 
     def _resolve_player_hero(self, player: dict[str, Any]) -> str | None:
@@ -229,6 +300,7 @@ class RiotLiveConnector:
                 "ally_ids": ally_ids[:4],
                 "enemy_ids": [],
                 "bench_hero_ids": bench_ids,
+                "live_match": None,
             }
 
         if phase in ("GameStart", "InProgress", "Reconnect"):
@@ -276,6 +348,7 @@ class RiotLiveConnector:
                     "ally_ids": ally_ids[:4],
                     "enemy_ids": enemy_ids[:5],
                     "bench_hero_ids": [],
+                    "live_match": None,
                 }
 
         return {
@@ -286,6 +359,7 @@ class RiotLiveConnector:
             "ally_ids": [],
             "enemy_ids": [],
             "bench_hero_ids": [],
+            "live_match": None,
         }
 
     def poll(self) -> dict[str, Any]:
@@ -315,4 +389,5 @@ class RiotLiveConnector:
             "ally_ids": [],
             "enemy_ids": [],
             "bench_hero_ids": [],
+            "live_match": None,
         }

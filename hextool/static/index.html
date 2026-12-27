@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>HexCoach · 美服海克斯大乱斗全自动副屏战术台</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=planA3" />
 </head>
 <body>
   <div class="app-shell">
@@ -32,6 +32,11 @@
 
         <button class="btn btn-cyan" id="btnTestVoice" title="点击一次解锁浏览器自动语音播报并试听当前指令">
           🔊 试听/激活语音
+        </button>
+
+        <button class="btn btn-ghost" id="btnAiSettings" title="配置可选云端模型 API 异步参谋（0 本地显存占用）">
+          <span class="dot" id="aiStatusDot"></span>
+          <span>🤖 AI 参谋</span>
         </button>
 
         <button class="btn btn-ghost" id="btnSyncData" title="极速检查上游最新统计快照与多语种词库（按住 Shift 点击可强制全量重下）">
@@ -123,84 +128,105 @@
       <div class="bench-list" id="benchList"></div>
     </section>
 
-    <!-- Tactical Summary Banner (Moved right to eye-level!) -->
-    <section class="tactical-banner" id="tacticalBanner">
-      <div class="tactical-icon" id="tacticalIcon">🎯</div>
-      <div class="tactical-body">
-        <div class="tactical-label">
-          <span id="liveSelectionBadge" class="live-sel-pill">待命 / 模拟模式</span>
-          <span id="voiceCuePreview" class="voice-preview"></span>
+    <!-- Main Single-Screen Cockpit: Augments + 5v5 Comp (Left) | Live Item Advisor (Right) -->
+    <section class="main-cockpit">
+      <div class="cockpit-left">
+        <div class="aug-arena-head">
+          <div class="aug-arena-title">
+            <h2>◆ 海克斯三选一</h2>
+            <span id="liveSelectionBadge" class="live-sel-pill">待命</span>
+          </div>
+          <div class="aug-arena-actions">
+            <button class="btn-chip hidden" id="btnAiAnalyzeAugs" title="用云端 AI 复核当前三张卡的机制联动与新卡价值">🤖 AI 复核海克斯</button>
+            <button class="btn-chip" id="btnEditAllChoices">✏️ 手动换卡</button>
+          </div>
         </div>
-        <div class="tactical-text" id="tacticalSummaryText">正在计算海克斯推荐...</div>
+
+        <!-- Main 3-Card (or 4-Card) Augment Decision Arena -->
+        <main class="cards-arena" id="cardsArena"></main>
+
+        <!-- 5v5 Team Composition & Diagnostics Panel -->
+        <section class="comp-grid">
+          <!-- Ally Team -->
+          <div class="team-card team-ally">
+            <div class="team-header">
+              <div>
+                <span class="team-badge ally-badge">己方阵容 MY TEAM</span>
+                <span class="dmg-bar-text" id="allyDamageSummary">AD 50% / AP 50%</span>
+              </div>
+              <button class="btn-link" id="btnClearPicked" title="清空本局已记录的海克斯">重置已拿海克斯</button>
+            </div>
+
+            <div class="heroes-row">
+              <div id="myHeroSlot" class="hero-slot my-hero-slot"></div>
+              <div class="ally-divider"></div>
+              <div id="allySlots" class="slots-group"></div>
+            </div>
+
+            <div class="picked-tray">
+              <span class="tray-label">本局已拿海克斯 (自动记录 & 算协同):</span>
+              <div id="pickedList" class="picked-chips"></div>
+              <button class="btn-mini-add" id="btnAddPicked">+ 手动补录</button>
+            </div>
+          </div>
+
+          <!-- Enemy Team & Diagnostics -->
+          <div class="team-card team-enemy">
+            <div class="team-header">
+              <div>
+                <span class="team-badge enemy-badge">敌方阵容 ENEMY TEAM</span>
+                <span class="sub-hint">进游戏自动同步，点击头像也可手动调整</span>
+              </div>
+              <button class="btn-link" id="btnClearEnemies">清空敌方</button>
+            </div>
+
+            <div class="heroes-row">
+              <div id="enemySlots" class="slots-group"></div>
+            </div>
+
+            <div class="diag-tray" id="diagnosticsList"></div>
+          </div>
+        </section>
       </div>
-      <div class="tactical-actions">
-        <button class="btn btn-ghost btn-sm" id="btnEditAllChoices">✏️ 手动换卡模拟</button>
-      </div>
+
+      <!-- Right Column: Real-Time Dynamic Item Build Advisor -->
+      <aside class="cockpit-right">
+        <div class="ref-card builds-card">
+          <div class="section-head advisor-head">
+            <div class="advisor-title-group">
+              <h2>⚔️ 实时动态出装顾问</h2>
+              <span class="advisor-mode-pill" id="itemAdvisorMode">离线推演</span>
+              <span class="advisor-style-pill" id="itemLockedStyle"></span>
+            </div>
+            <div class="advisor-head-actions">
+              <button class="btn-chip" id="btnAiAnalyzeItems" title="立即调用云端 AI 复核当前局势与出装（不消耗显存）">🤖 AI 复核</button>
+              <span class="sub-hint" id="heroBaseStatsHint"></span>
+            </div>
+          </div>
+
+          <div class="diag-tray item-diags" id="itemDiagnostics"></div>
+
+          <div class="ai-callout hidden" id="itemAiBox"></div>
+
+          <div class="inventory-bar hidden" id="itemInventoryBar"></div>
+
+          <div class="item-rec-body" id="itemRecommendBody"></div>
+
+          <div class="core-routes-section">
+            <div class="core-routes-label">主流核心三件套骨架</div>
+            <div id="coreBuildsList" class="builds-list"></div>
+          </div>
+        </div>
+      </aside>
     </section>
 
-    <!-- Main 3-Card (or 4-Card) Augment Decision Arena -->
-    <main class="cards-arena" id="cardsArena"></main>
-
-    <!-- 5v5 Team Composition & Diagnostics Panel -->
-    <section class="comp-grid">
-      <!-- Ally Team -->
-      <div class="team-card team-ally">
-        <div class="team-header">
-          <div>
-            <span class="team-badge ally-badge">己方阵容 MY TEAM</span>
-            <span class="dmg-bar-text" id="allyDamageSummary">AD 50% / AP 50%</span>
-          </div>
-          <button class="btn-link" id="btnClearPicked" title="清空本局已记录的海克斯">重置已拿海克斯</button>
-        </div>
-
-        <div class="heroes-row">
-          <div id="myHeroSlot" class="hero-slot my-hero-slot"></div>
-          <div class="ally-divider"></div>
-          <div id="allySlots" class="slots-group"></div>
-        </div>
-
-        <div class="picked-tray">
-          <span class="tray-label">本局已拿海克斯 (自动记录 & 算协同):</span>
-          <div id="pickedList" class="picked-chips"></div>
-          <button class="btn-mini-add" id="btnAddPicked">+ 手动补录</button>
-        </div>
+    <!-- Secondary Reference: Hero Top Augments Pool -->
+    <section class="ref-card pools-section">
+      <div class="section-head">
+        <h2>🏆 本英雄在当前阵容下的最强海克斯池（免费刷卡追梦目标）</h2>
+        <span class="sub-hint">已计入当前双方 10 人阵容修正分</span>
       </div>
-
-      <!-- Enemy Team & Diagnostics -->
-      <div class="team-card team-enemy">
-        <div class="team-header">
-          <div>
-            <span class="team-badge enemy-badge">敌方阵容 ENEMY TEAM</span>
-            <span class="sub-hint">进游戏自动同步，点击头像也可手动调整</span>
-          </div>
-          <button class="btn-link" id="btnClearEnemies">清空敌方</button>
-        </div>
-
-        <div class="heroes-row">
-          <div id="enemySlots" class="slots-group"></div>
-        </div>
-
-        <div class="diag-tray" id="diagnosticsList"></div>
-      </div>
-    </section>
-
-    <!-- Bottom Reference: Hero Top Augments Pool (What You're Fishing For) & Core Builds -->
-    <section class="bottom-grid">
-      <div class="ref-card">
-        <div class="section-head">
-          <h2>🏆 本英雄在当前阵容下的最强海克斯池（免费刷卡追梦目标）</h2>
-          <span class="sub-hint">已计入当前双方 10 人阵容修正分</span>
-        </div>
-        <div class="pool-columns" id="topPoolsGrid"></div>
-      </div>
-
-      <div class="ref-card builds-card">
-        <div class="section-head">
-          <h2>⚔️ 高胜率核心三件套参考</h2>
-          <span class="sub-hint" id="heroBaseStatsHint"></span>
-        </div>
-        <div id="coreBuildsList" class="builds-list"></div>
-      </div>
+      <div class="pool-columns" id="topPoolsGrid"></div>
     </section>
   </div>
 
@@ -230,7 +256,68 @@
     </div>
   </div>
 
+  <!-- AI Tactical Advisor Settings Modal -->
+  <div class="modal-backdrop hidden" id="aiModal">
+    <div class="modal-box ai-modal-box">
+      <div class="modal-header">
+        <h3>🤖 云端 AI 参谋设置（0 本地显存占用）</h3>
+        <button class="modal-close" id="btnCloseAiModal">✕</button>
+      </div>
+      <div class="ai-modal-body">
+        <p class="ai-modal-intro">
+          统计引擎永远作为第一响应主干。开启后，云端模型仅在<strong>开局 / 阵亡 / 拿新海克斯 / 识别出新卡</strong>时异步介入，严格基于真实战局数据与 tooltip 给出纠偏、新卡评估与联动预警。
+        </p>
+
+        <label class="ai-switch-row">
+          <input type="checkbox" id="chkAiEnabled" />
+          <span>启用云端 AI 异步战术参谋</span>
+        </label>
+
+        <div class="ai-form-grid">
+          <label class="ai-field">
+            <span>接口协议 (Provider)</span>
+            <select id="selAiProvider" class="search-input">
+              <option value="gemini">Google Gemini (推荐 · Interactions API)</option>
+              <option value="openai_compatible">OpenAI 兼容 (DeepSeek / OpenAI / 中转)</option>
+            </select>
+          </label>
+
+          <label class="ai-field">
+            <span>推荐模型预设</span>
+            <select id="selAiModelPreset" class="search-input"></select>
+          </label>
+
+          <label class="ai-field">
+            <span>模型 ID (Model)</span>
+            <input type="text" id="inpAiModel" class="search-input" placeholder="gemini-helium" autocomplete="off" />
+          </label>
+
+          <label class="ai-field">
+            <span>Base URL（留空使用官方默认）</span>
+            <input type="text" id="inpAiBaseUrl" class="search-input" placeholder="留空自动使用官方地址" autocomplete="off" />
+          </label>
+        </div>
+
+        <label class="ai-field">
+          <span>API Key（仅保存在本地 <code>data_cache/ai_config.json</code>，已加入 .gitignore）</span>
+          <div class="ai-key-row">
+            <input type="password" id="inpAiApiKey" class="search-input" placeholder="粘贴你的 API Key（留空则保留已保存的 Key）" autocomplete="new-password" />
+            <button type="button" class="btn btn-sm" id="btnAiClearKey">清除 Key</button>
+          </div>
+          <span class="sub-hint" id="aiKeyStatusHint">未配置 Key</span>
+        </label>
+
+        <div class="ai-test-result hidden" id="aiTestResult"></div>
+
+        <div class="ai-modal-footer">
+          <button type="button" class="btn" id="btnAiTest">⚡ 测试连通性</button>
+          <button type="button" class="btn btn-cyan" id="btnAiSave">💾 保存配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast hidden" id="toastBox"></div>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=planA3"></script>
 </body>
 </html>

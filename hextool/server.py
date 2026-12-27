@@ -20,7 +20,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .ai_advisor import AIAdvisor
 from .data_store import DataStore
+from .item_recommender import recommend_items
 from .recommender import evaluate_choices, rank_bench_heroes
 from .riot_live import RiotLiveConnector
 from .vision_watcher import (
@@ -80,6 +82,29 @@ class SyncDataRequest(BaseModel):
     force: bool = False
 
 
+class AIConfigUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    clear_api_key: bool = False
+    timeout_sec: float | None = None
+
+
+class AITestRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    timeout_sec: float | None = None
+
+
+class AIAnalyzeRequest(BaseModel):
+    scope: str = Field(default="items", pattern="^(items|augments|both)$")
+    force: bool = True
+
+
 class AppController:
     """Thread-safe zero-touch state manager coordinating Riot API, OCR, and round state."""
 
@@ -89,6 +114,10 @@ class AppController:
         self.detector = AugmentVisionDetector(store)
         self.voice_mgr = VoiceManager()
         self.user_prefs_path = self.store.cache_dir / "user_prefs.json"
+        self.ai_advisor = AIAdvisor(
+            config_path=self.store.cache_dir / "ai_config.json",
+            on_update=self._on_ai_update,
+        )
         self._lock = threading.RLock()
         self._sync_lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -168,8 +197,15 @@ class AppController:
             "source": "demo",
         }
         self._last_live_match_sig: tuple[Any, ...] | None = None
+        self.live_match: dict[str, Any] | None = None
+        self._last_live_items_sig: tuple[Any, ...] | None = None
+        self._prev_is_dead: bool = False
         self.version: int = 1
         self._cached_eval: dict[str, Any] | None = None
+
+    def _on_ai_update(self) -> None:
+        with self._lock:
+            self.version += 1
 
     def _read_user_prefs(self) -> dict[str, Any]:
         if not self.user_prefs_path.is_file():
@@ -237,6 +273,125 @@ class AppController:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self.ai_advisor.shutdown()
+
+    def build_ai_item_payload(self) -> tuple[dict[str, Any], list[str]]:
+        """Assemble grounded live match context + legal candidate pool for AI item review."""
+        with self._lock:
+            snap = self.get_snapshot()
+            ev = snap.get("evaluation") or {}
+            ia = snap.get("item_advice") or {}
+            hero = ev.get("hero") or {}
+            allies = (ev.get("comp") or {}).get("allies") or []
+            enemies = (ev.get("comp") or {}).get("enemies") or []
+            picked = (ev.get("comp") or {}).get("picked_augments") or []
+            candidates = ia.get("ai_candidates") or []
+            live = self.live_match
+
+        def _fmt_player_items(p: dict[str, Any] | None) -> list[str]:
+            if not p:
+                return []
+            out = []
+            for it in p.get("items") or []:
+                ref = self.store.get_localized_item_name(it.get("id") or "", self.client_locale)[0]
+                out.append(ref)
+            return out
+
+        live_allies_summary = []
+        live_enemies_summary = []
+        if live and live.get("in_game"):
+            for p in live.get("allies") or []:
+                h = self.store.heroes.get(str(p.get("hero_id"))) or {}
+                sc = p.get("scores") or {}
+                live_allies_summary.append({
+                    "hero": h.get("name_cn") or p.get("hero_id"),
+                    "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
+                    "items": _fmt_player_items(p),
+                })
+            for p in live.get("enemies") or []:
+                h = self.store.heroes.get(str(p.get("hero_id"))) or {}
+                sc = p.get("scores") or {}
+                live_enemies_summary.append({
+                    "hero": h.get("name_cn") or p.get("hero_id"),
+                    "kda": f"{sc.get('kills', 0)}-{sc.get('deaths', 0)}-{sc.get('assists', 0)}",
+                    "lv": p.get("level", 0),
+                    "items": _fmt_player_items(p),
+                })
+
+        ctx = {
+            "mode": ia.get("mode", "offline_sim"),
+            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
+            "my_damage_type": hero.get("damage_type", ""),
+            "locked_style": ia.get("locked_style", ""),
+            "current_gold": ia.get("current_gold"),
+            "my_inventory": [x.get("display_name") for x in (ia.get("inventory") or [])],
+            "picked_augments": [
+                {
+                    "name": a.get("name_my") or a.get("name_cn") or a.get("name_en"),
+                    "desc": (a.get("desc_cn") or a.get("desc_en") or "")[:120],
+                }
+                for a in picked
+            ],
+            "allies": live_allies_summary if live_allies_summary else [a.get("name_cn") for a in allies],
+            "enemies": live_enemies_summary if live_enemies_summary else [e.get("name_cn") for e in enemies],
+            "threat_profile": ia.get("threat_profile") or {},
+            "diagnostics": [d.get("title") for d in (ia.get("diagnostics") or [])],
+            "stat_top_pick": (ia.get("next_primary") or {}).get("id"),
+            "candidates": candidates,
+        }
+        legal_ids = [str(c["id"]) for c in candidates if c.get("id")]
+        return ctx, legal_ids
+
+    def build_ai_augment_payload(self) -> tuple[dict[str, Any], list[str]]:
+        """Assemble grounded augment tooltip context for slow-track blind-spot review."""
+        with self._lock:
+            snap = self.get_snapshot()
+            ev = snap.get("evaluation") or {}
+            hero = ev.get("hero") or {}
+            picked = (ev.get("comp") or {}).get("picked_augments") or []
+            cards = ev.get("cards") or []
+            diags = (ev.get("comp") or {}).get("diagnostics") or []
+
+        ctx = {
+            "my_hero": f"{hero.get('name_cn', '')} ({hero.get('name_en', '')})",
+            "damage_type": hero.get("damage_type", ""),
+            "tags": hero.get("tags", []),
+            "comp_diagnostics": [d.get("title") for d in diags],
+            "picked_augments": [
+                {
+                    "id": a.get("id"),
+                    "name": a.get("name_my") or a.get("name_cn") or a.get("name_en"),
+                    "desc": (a.get("desc_cn") or a.get("desc_en") or "")[:140],
+                }
+                for a in picked
+            ],
+            "candidates": [
+                {
+                    "augment_id": c.get("id"),
+                    "name": c.get("display_name") or c.get("name_cn"),
+                    "rarity": c.get("rarity"),
+                    "win_rate": c.get("final_score"),
+                    "games": c.get("games"),
+                    "unseen": bool(c.get("unseen")),
+                    "desc": (c.get("desc_cn") or c.get("desc_en") or "")[:160],
+                }
+                for c in cards
+            ],
+        }
+        legal_ids = [str(c["id"]) for c in cards if c.get("id")]
+        return ctx, legal_ids
+
+    def trigger_ai_item_review(self, force: bool = False) -> bool:
+        if not self.ai_advisor.is_ready():
+            return False
+        ctx, legal_ids = self.build_ai_item_payload()
+        return self.ai_advisor.request_item_advice(ctx, legal_ids, force=force)
+
+    def trigger_ai_augment_review(self, force: bool = False) -> bool:
+        if not self.ai_advisor.is_ready():
+            return False
+        ctx, legal_ids = self.build_ai_augment_payload()
+        return self.ai_advisor.request_augment_advice(ctx, legal_ids, force=force)
 
     def is_busy_in_game(self) -> bool:
         """Return True while an active match or augment selection is running (defer background sync)."""
@@ -403,9 +558,9 @@ class AppController:
                     self.round_seen_augments = list(clean)
                     self.announce_seq += 1
                     self.bump()
-                    return True
-
-                if clean != self.choice_augment_ids:
+                    aug_trigger = self.ai_advisor.is_ready()
+                    result_flag = True
+                elif clean != self.choice_augment_ids:
                     # Selection screen is already open -> check which slots were rerolled!
                     if len(clean) == len(self.choice_augment_ids):
                         diff_slots = [
@@ -433,9 +588,14 @@ class AppController:
                     self.rerolls_left = sum(1 for used in self.slot_rerolled if not used)
                     self.announce_seq += 1
                     self.bump()
-                    return True
+                    aug_trigger = self.ai_advisor.is_ready()
+                    result_flag = True
+                else:
+                    return False
 
-                return False
+                if aug_trigger:
+                    self.trigger_ai_augment_review(force=False)
+                return result_flag
 
             # No cards currently on screen: snapshot cursor slot right when cards first disappear!
             if self.selection_active:
@@ -482,8 +642,15 @@ class AppController:
                             self.picked_augment_ids.append(chosen_id)
                             self.last_auto_picked_id = chosen_id
                             self.last_auto_pick_method = method
+                            picked_new_aug = True
+                        else:
+                            picked_new_aug = False
+                    else:
+                        picked_new_aug = False
                     self._cursor_trace.clear()
                     self.bump()
+                    if picked_new_aug and self.ai_advisor.is_ready():
+                        self.trigger_ai_item_review(force=False)
                     return True
 
             return False
@@ -526,6 +693,8 @@ class AppController:
                         or loc_changed
                     )
 
+                    live_match_payload = info.get("live_match")
+                    trigger_ai_items = False
                     if self.auto_sync_game and info.get("connected"):
                         live_hero = info.get("my_hero_id")
                         live_allies = info.get("ally_ids") or []
@@ -548,15 +717,58 @@ class AppController:
                                     self.selection_active = False
                                     self.last_auto_picked_id = None
                                     self.last_auto_pick_method = ""
+                                    self._prev_is_dead = False
+                                    self._last_live_items_sig = None
                                 self._last_live_match_sig = sig
                                 self.my_hero_id = live_hero
                                 self.ally_ids = live_allies
                                 if live_enemies or info.get("phase") == "ChampSelect":
                                     self.enemy_ids = live_enemies
+                                if live_match_payload and live_enemies:
+                                    trigger_ai_items = True
                                 changed = True
+
+                        if live_match_payload and live_match_payload.get("in_game"):
+                            self.live_match = live_match_payload
+                            me_live = live_match_payload.get("self") or {}
+                            curr_dead = bool(me_live.get("is_dead"))
+                            if curr_dead and not self._prev_is_dead:
+                                trigger_ai_items = True
+                            self._prev_is_dead = curr_dead
+
+                            gold_bucket = int(live_match_payload.get("current_gold") or 0) // 50
+                            all_p = [me_live] + list(live_match_payload.get("allies") or []) + list(live_match_payload.get("enemies") or [])
+                            items_sig = (
+                                gold_bucket,
+                                curr_dead,
+                                tuple(
+                                    (
+                                        p.get("hero_id"),
+                                        (p.get("scores") or {}).get("kills", 0),
+                                        (p.get("scores") or {}).get("deaths", 0),
+                                        tuple(it.get("id") for it in (p.get("items") or [])),
+                                    )
+                                    for p in all_p
+                                ),
+                            )
+                            if items_sig != self._last_live_items_sig:
+                                self._last_live_items_sig = items_sig
+                                changed = True
+                        elif self.live_match is not None:
+                            self.live_match = None
+                            self._last_live_items_sig = None
+                            self._prev_is_dead = False
+                            changed = True
+                    elif self.live_match is not None:
+                        self.live_match = None
+                        self._last_live_items_sig = None
+                        self._prev_is_dead = False
+                        changed = True
 
                     if changed:
                         self.bump()
+                if trigger_ai_items and self.ai_advisor.is_ready():
+                    self.trigger_ai_item_review(force=False)
             except Exception as exc:
                 log.debug("Riot poll error: %s", exc)
             self._stop_event.wait(1.8)
@@ -710,9 +922,20 @@ class AppController:
                     if self.bench_hero_ids
                     else []
                 )
+                item_advice = recommend_items(
+                    store=self.store,
+                    my_hero_id=self.my_hero_id,
+                    ally_ids=self.ally_ids,
+                    enemy_ids=self.enemy_ids,
+                    picked_augment_ids=self.picked_augment_ids,
+                    live_match=self.live_match,
+                    band=self.band,
+                    client_locale=self.client_locale,
+                )
                 self._cached_eval = {
                     "evaluation": eval_data,
                     "bench_ranked": bench_ranked,
+                    "item_advice": item_advice,
                 }
 
             cached_eval = dict(self._cached_eval)
@@ -775,6 +998,7 @@ class AppController:
                 },
                 "game_status": dict(self.game_status),
                 "ocr_status": dict(self.ocr_status),
+                "ai_advice": self.ai_advisor.get_snapshot_payload(),
                 "state": {
                     "my_hero_id": self.my_hero_id,
                     "ally_ids": list(self.ally_ids),
@@ -961,7 +1185,10 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
             if req.clear_choices:
                 ctrl.choice_augment_ids = []
             ctrl.bump()
-            return ctrl.get_snapshot()
+            snap = ctrl.get_snapshot()
+        if ctrl.ai_advisor.is_ready():
+            ctrl.trigger_ai_item_review(force=False)
+        return snap
 
     @app.post("/api/preset/{preset_key}")
     def apply_preset(preset_key: str) -> dict[str, Any]:
@@ -1102,6 +1329,40 @@ def create_app(store: DataStore | None = None, start_workers: bool = True) -> Fa
         with ctrl._lock:
             snap = ctrl.get_snapshot()
         return {"sync": info, "snapshot": snap}
+
+    @app.get("/api/ai/config")
+    def get_ai_config() -> dict[str, Any]:
+        return ctrl.ai_advisor.get_public_config()
+
+    @app.post("/api/ai/config")
+    def update_ai_config(req: AIConfigUpdateRequest) -> dict[str, Any]:
+        try:
+            cfg = ctrl.ai_advisor.update_config(req.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with ctrl._lock:
+            snap = ctrl.get_snapshot()
+        return {"config": cfg, "snapshot": snap}
+
+    @app.post("/api/ai/test")
+    async def test_ai_connection(req: AITestRequest | None = Body(default=None)) -> dict[str, Any]:
+        ov = req.model_dump(exclude_none=True) if req is not None else None
+        return await asyncio.to_thread(ctrl.ai_advisor.test_connection, ov)
+
+    @app.post("/api/ai/analyze")
+    def analyze_with_ai(req: AIAnalyzeRequest | None = Body(default=None)) -> dict[str, Any]:
+        if not ctrl.ai_advisor.is_ready():
+            raise HTTPException(status_code=400, detail="请先在「AI 参谋」设置中启用并填写 API Key")
+        scope = req.scope if req is not None else "items"
+        force = bool(req.force) if req is not None else True
+        submitted = {"items": False, "augments": False}
+        if scope in ("items", "both"):
+            submitted["items"] = ctrl.trigger_ai_item_review(force=force)
+        if scope in ("augments", "both"):
+            submitted["augments"] = ctrl.trigger_ai_augment_review(force=force)
+        with ctrl._lock:
+            snap = ctrl.get_snapshot()
+        return {"submitted": submitted, "snapshot": snap}
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     return app

@@ -19,6 +19,8 @@ const state = {
   audioUnlocked: false,
   manualSyncInFlight: false,
   pickerMode: null,
+  aiConfig: null,
+  clearKeyOnSave: false,
 };
 
 const RARITY_LABELS = {
@@ -409,12 +411,14 @@ function renderSnapshot(snap) {
 
   // Live selection badge
   const selBadge = document.getElementById("liveSelectionBadge");
-  if (rs.selection_active) {
-    selBadge.textContent = `🟢 正在选牌 · 第 ${rs.round_number || 1} 轮`;
-    selBadge.className = "live-sel-pill active-now";
-  } else {
-    selBadge.textContent = `待命 / 上轮快照 (弹出自动刷新)`;
-    selBadge.className = "live-sel-pill";
+  if (selBadge) {
+    if (rs.selection_active) {
+      selBadge.textContent = `🟢 选牌中 · 第 ${rs.round_number || 1} 轮`;
+      selBadge.className = "live-sel-pill active-now";
+    } else {
+      selBadge.textContent = `待命`;
+      selBadge.className = "live-sel-pill";
+    }
   }
 
   // Champ Select Bench
@@ -443,26 +447,52 @@ function renderSnapshot(snap) {
 
   // Voice TTS Announcement when a new round or mid-round reroll arrives!
   const displayCue = ev.styled_voice_cue || ev.voice_cue || "";
-  document.getElementById("voiceCuePreview").textContent = displayCue ? `🔊 播报指令：「${displayCue}」` : "";
+  const voicePreviewEl = document.getElementById("voiceCuePreview");
+  if (voicePreviewEl) {
+    voicePreviewEl.textContent = displayCue ? `🔊 播报指令：「${displayCue}」` : "";
+  }
   if (typeof snap.announce_seq === "number" && snap.announce_seq !== state.lastAnnouncedSeq) {
     state.lastAnnouncedSeq = snap.announce_seq;
     if (!isInitialLoad && ev.voice_cue) {
-      const banner = document.getElementById("tacticalBanner");
-      banner.classList.remove("flash-alert");
-      void banner.offsetWidth;
-      banner.classList.add("flash-alert");
+      const pulseTarget = document.getElementById("tacticalBanner") || document.getElementById("cardsArena");
+      if (pulseTarget) {
+        pulseTarget.classList.remove("flash-alert");
+        void pulseTarget.offsetWidth;
+        pulseTarget.classList.add("flash-alert");
+      }
       speakCue(ev.voice_cue, false, ev.voice_parts || null);
     }
   }
 
-  // Tactical Summary
-  document.getElementById("tacticalSummaryText").textContent = ev.tactical_summary || "";
-  const hasPick = (ev.cards || []).some((c) => c.action === "PICK");
-  const hasReroll = (ev.cards || []).some((c) => c.action === "REROLL");
-  document.getElementById("tacticalIcon").textContent = hasPick ? "🟢" : hasReroll ? "🎲" : "🎯";
+  // Tactical Summary (optional if banner removed in compact cockpit layout)
+  const summaryEl = document.getElementById("tacticalSummaryText");
+  if (summaryEl) summaryEl.textContent = ev.tactical_summary || "";
+  const iconEl = document.getElementById("tacticalIcon");
+  if (iconEl) {
+    const hasPick = (ev.cards || []).some((c) => c.action === "PICK");
+    const hasReroll = (ev.cards || []).some((c) => c.action === "REROLL");
+    iconEl.textContent = hasPick ? "🟢" : hasReroll ? "🎲" : "🎯";
+  }
 
-  // Augment Cards Arena (Eye-level!)
-  renderAugmentCards(ev.cards || []);
+  // AI Status Indicator
+  const ai = snap.ai_advice || {};
+  const aiDot = document.getElementById("aiStatusDot");
+  if (aiDot) {
+    if (ai.ready) {
+      aiDot.className = "dot live";
+    } else if (ai.enabled && !ai.has_api_key) {
+      aiDot.className = "dot warn";
+    } else {
+      aiDot.className = "dot";
+    }
+  }
+  const btnAiAug = document.getElementById("btnAiAnalyzeAugs");
+  if (btnAiAug) {
+    btnAiAug.classList.toggle("hidden", !ai.ready);
+  }
+
+  // Augment Cards Arena (Eye-level!) with optional slow-track AI notes
+  renderAugmentCards(ev.cards || [], ai.augment || null);
 
   // Render My Hero + Allies
   const myHero = ev.hero;
@@ -538,7 +568,7 @@ function renderSnapshot(snap) {
 
   // Bottom reference
   renderTopPools(ev.top_augments_by_rarity || {});
-  renderCoreBuilds(ev.core_builds || [], myHero);
+  renderItemAdvisor(snap.item_advice || null, ev.core_builds || [], myHero, ai.item || null);
 }
 
 function renderHeroSlotHtml(h, subtitleOverride = "", isMain = false) {
@@ -556,7 +586,7 @@ function renderHeroSlotHtml(h, subtitleOverride = "", isMain = false) {
   `;
 }
 
-function renderAugmentCards(cards) {
+function renderAugmentCards(cards, aiAugState = null) {
   const arena = document.getElementById("cardsArena");
   if (!cards.length) {
     arena.innerHTML = `
@@ -567,11 +597,25 @@ function renderAugmentCards(cards) {
     return;
   }
 
+  const aiNoteByAug = {};
+  if (aiAugState && aiAugState.status === "ready" && aiAugState.data?.card_notes) {
+    for (const n of aiAugState.data.card_notes) {
+      if (n && n.augment_id) aiNoteByAug[String(n.augment_id)] = n;
+    }
+  }
+
   arena.innerHTML = cards
     .map((c) => {
       const tierCls = c.tier === "S+" ? "tier-Splus" : `tier-${c.tier}`;
       const modClass = c.modifier > 0.001 ? "pos-text" : c.modifier < -0.001 ? "neg-text" : "";
       const slotStateBadge = c.slot_rerolled ? "已刷过" : "本槽可刷";
+      const aiNote = aiNoteByAug[String(c.id)];
+      const aiNoteHtml = aiNote
+        ? `<div class="ai-aug-note ai-tone-${escapeHtml(aiNote.tone || "warn")}">
+            <span class="ai-aug-badge">🤖 ${escapeHtml(aiNote.badge || "AI提示")}</span>
+            <span>${escapeHtml(aiNote.note || "")}</span>
+          </div>`
+        : "";
 
       const reasonsHtml = (c.reasons || []).length
         ? `<div class="reasons-list">
@@ -634,6 +678,7 @@ function renderAugmentCards(cards) {
           </div>
 
           ${reasonsHtml}
+          ${aiNoteHtml}
 
           <div class="aug-desc">
             <div>${escapeHtml(c.desc_cn || c.desc_en || "暂无描述")}</div>
@@ -676,10 +721,170 @@ function renderTopPools(pools) {
     .join("");
 }
 
-function renderCoreBuilds(builds, hero) {
-  document.getElementById("heroBaseStatsHint").textContent =
-    `${hero.name_en} (${hero.name_cn}) · 口径: ${hero.band_used === "high" ? "前5%高分" : hero.band_used === "mid" ? "中分" : "全体"}`;
+function renderItemIcon(it, sizeClass = "item-icon") {
+  const src = it.icon || it.fallback_icon || "";
+  const fb = it.fallback_icon || "";
+  return `<img class="${sizeClass}" src="${escapeHtml(src)}" data-fb="${escapeHtml(fb)}" onerror="if(this.dataset.fb && this.src!==this.dataset.fb){this.src=this.dataset.fb;}else{this.style.visibility='hidden';}" title="${escapeHtml(it.display_name || it.name_cn || it.id)}" alt="${escapeHtml(it.display_name || it.name_cn || "")}" />`;
+}
 
+function renderItemAdvisor(ia, fallbackBuilds, hero, aiItemState = null) {
+  document.getElementById("heroBaseStatsHint").textContent =
+    `${hero.name_en} (${hero.name_cn}) · ${hero.band_used === "high" ? "前5%" : hero.band_used === "mid" ? "中分" : "全体"}`;
+
+  const modeEl = document.getElementById("itemAdvisorMode");
+  const styleEl = document.getElementById("itemLockedStyle");
+  const diagEl = document.getElementById("itemDiagnostics");
+  const aiBoxEl = document.getElementById("itemAiBox");
+  const invEl = document.getElementById("itemInventoryBar");
+  const bodyEl = document.getElementById("itemRecommendBody");
+
+  if (!ia) {
+    modeEl.textContent = "静态参考";
+    modeEl.className = "advisor-mode-pill";
+    styleEl.textContent = "";
+    diagEl.innerHTML = "";
+    aiBoxEl.classList.add("hidden");
+    invEl.classList.add("hidden");
+    bodyEl.innerHTML = "";
+    renderCoreBuilds(fallbackBuilds || [], hero);
+    return;
+  }
+
+  const isLive = ia.mode === "live";
+  modeEl.textContent = isLive ? "🟢 局内实时 2999" : "离线推演";
+  modeEl.className = isLive ? "advisor-mode-pill live" : "advisor-mode-pill";
+  styleEl.textContent = ia.locked_style ? `流派: ${ia.locked_style}` : "";
+
+  // Threat & counter diagnostics strip
+  const tp = ia.threat_profile || {};
+  const diagChips = [
+    `<span class="diag-badge threat-chip">AD ${pct(tp.enemy_ad_share || 0.5, 0)} / AP ${pct(tp.enemy_ap_share || 0.5, 0)}</span>`,
+  ];
+  for (const d of ia.diagnostics || []) {
+    diagChips.push(
+      `<span class="diag-badge diag-${escapeHtml(d.tone || "warn")}" title="${escapeHtml(d.detail || "")}">${escapeHtml(d.title)}</span>`
+    );
+  }
+  diagEl.innerHTML = diagChips.join("");
+
+  // Async AI item review callout
+  if (aiItemState && aiItemState.status === "loading") {
+    aiBoxEl.classList.remove("hidden");
+    aiBoxEl.className = "ai-callout loading";
+    aiBoxEl.innerHTML = `⏳ AI 参谋（${escapeHtml(aiItemState.model || "")}）正在复核实时战局...`;
+  } else if (aiItemState && aiItemState.status === "ready" && aiItemState.data) {
+    const ad = aiItemState.data;
+    const overrideNote =
+      ad.override_statistical && ad.recommended_item_id
+        ? `<span class="ai-override-pill">建议调整为主推 ID ${escapeHtml(ad.recommended_item_id)}</span>`
+        : "";
+    aiBoxEl.classList.remove("hidden");
+    aiBoxEl.className = "ai-callout ready";
+    aiBoxEl.innerHTML = `
+      <div class="ai-callout-head">
+        <span>🤖 <strong>${escapeHtml(ad.headline || "AI 战术复核")}</strong> ${overrideNote}</span>
+        <span class="ai-meta">${escapeHtml(aiItemState.model || "")} · ${aiItemState.latency_ms || 0}ms</span>
+      </div>
+      <div class="ai-callout-text">${escapeHtml(ad.reasoning || "")}</div>
+      ${ad.macro_plan ? `<div class="ai-callout-macro">路线思路：${escapeHtml(ad.macro_plan)}</div>` : ""}
+    `;
+  } else if (aiItemState && aiItemState.status === "error" && aiItemState.error) {
+    aiBoxEl.classList.remove("hidden");
+    aiBoxEl.className = "ai-callout error";
+    aiBoxEl.innerHTML = `⚠️ AI 暂未响应（已自动回落纯统计引擎）：${escapeHtml(aiItemState.error)}`;
+  } else {
+    aiBoxEl.classList.add("hidden");
+  }
+
+  // Live 6-slot inventory + current gold
+  const inv = ia.inventory || [];
+  if (isLive || ia.current_gold !== null) {
+    invEl.classList.remove("hidden");
+    const goldTxt = ia.current_gold !== null ? `💰 ${Number(ia.current_gold).toLocaleString()}g` : "";
+    const statusTxt = ia.self_status?.is_dead
+      ? ` · 阵亡读秒 ${Math.ceil(ia.self_status.respawn_timer || 0)}s`
+      : "";
+    invEl.innerHTML = `
+      <div class="inv-items">
+        ${inv.length ? inv.map((it) => renderItemIcon(it, "item-icon-sm")).join("") : `<span class="sub-hint">暂无装备</span>`}
+      </div>
+      <div class="inv-gold">${goldTxt}<span class="sub-hint">${statusTxt}</span></div>
+    `;
+  } else {
+    invEl.classList.add("hidden");
+  }
+
+  // Boots + Next Primary + Situational alternatives
+  const parts = [];
+  if (ia.boots && ia.boots.item) {
+    const b = ia.boots.item;
+    parts.push(`
+      <div class="item-rec-row boots-row">
+        ${renderItemIcon(b, "item-icon")}
+        <div class="item-rec-info">
+          <div class="item-rec-title">
+            <span class="rec-tag tag-boots">${ia.boots.owned ? "已购鞋子" : "动态鞋子"}</span>
+            <strong>${escapeHtml(b.display_name)}</strong>
+            ${b.price_total ? `<span class="item-price">${b.price_total}g</span>` : ""}
+          </div>
+          <div class="item-rec-sub">${escapeHtml(ia.boots.reason || "")}</div>
+        </div>
+      </div>
+    `);
+  }
+
+  if (ia.next_primary) {
+    const np = ia.next_primary;
+    const isAiPick =
+      aiItemState?.status === "ready" &&
+      aiItemState?.data?.recommended_item_id &&
+      String(aiItemState.data.recommended_item_id) === String(np.id);
+    parts.push(`
+      <div class="item-rec-row primary-row ${np.is_destiny ? "destiny-glow" : ""}">
+        ${renderItemIcon(np, "item-icon")}
+        <div class="item-rec-info">
+          <div class="item-rec-title">
+            <span class="rec-tag tag-primary">下一件主推</span>
+            <strong>${escapeHtml(np.display_name)}</strong>
+            ${np.is_destiny ? `<span class="rec-tag tag-destiny">✨ 天命 +${(np.destiny_lift * 100).toFixed(1)}%</span>` : ""}
+            ${isAiPick ? `<span class="rec-tag tag-ai">🤖 AI认同</span>` : ""}
+            ${np.win_rate ? `<span class="pos-text" style="font-size:11.5px;font-weight:700">${pct(np.win_rate)}</span>` : ""}
+          </div>
+          <div class="item-rec-sub">${escapeHtml((np.reasons || []).join(" · "))}</div>
+          ${np.gold?.gold_hint ? `<div class="item-gold-hint ${np.gold.affordable_now ? "pos-text" : ""}">${escapeHtml(np.gold.gold_hint)}</div>` : ""}
+        </div>
+      </div>
+    `);
+  }
+
+  for (const alt of ia.situational || []) {
+    const isAiPick =
+      aiItemState?.status === "ready" &&
+      aiItemState?.data?.recommended_item_id &&
+      String(aiItemState.data.recommended_item_id) === String(alt.id);
+    parts.push(`
+      <div class="item-rec-row alt-row ${alt.is_destiny ? "destiny-glow" : ""}">
+        ${renderItemIcon(alt, "item-icon")}
+        <div class="item-rec-info">
+          <div class="item-rec-title">
+            <span class="rec-tag tag-alt">针对备选</span>
+            <strong>${escapeHtml(alt.display_name)}</strong>
+            ${alt.is_destiny ? `<span class="rec-tag tag-destiny">✨ 天命</span>` : ""}
+            ${isAiPick ? `<span class="rec-tag tag-ai">🤖 AI推荐</span>` : ""}
+            ${alt.win_rate ? `<span style="font-size:11.5px;color:var(--text-muted)">${pct(alt.win_rate)}</span>` : ""}
+          </div>
+          <div class="item-rec-sub">${escapeHtml((alt.reasons || []).join(" · "))}</div>
+          ${alt.gold?.gold_hint ? `<div class="item-gold-hint">${escapeHtml(alt.gold.gold_hint)}</div>` : ""}
+        </div>
+      </div>
+    `);
+  }
+
+  bodyEl.innerHTML = parts.join("");
+  renderCoreBuilds(ia.core_routes || fallbackBuilds || [], hero);
+}
+
+function renderCoreBuilds(builds, hero) {
   const container = document.getElementById("coreBuildsList");
   if (!builds.length) {
     container.innerHTML = `<div class="sub-hint">暂无三件套统计数据</div>`;
@@ -688,22 +893,129 @@ function renderCoreBuilds(builds, hero) {
   container.innerHTML = builds
     .map(
       (b) => `
-      <div class="build-row">
+      <div class="build-row ${b.is_locked ? "locked-route" : ""}">
         <div class="build-items">
-          ${b.items
-            .map(
-              (it) =>
-                `<img class="item-icon" src="${escapeHtml(it.icon)}" title="${escapeHtml(it.name_cn)}" alt="${escapeHtml(it.name_cn)}" />`
-            )
+          ${(b.items || [])
+            .map((it) => renderItemIcon(it, "item-icon-sm"))
             .join('<span style="color:var(--text-muted)">→</span>')}
+          ${b.is_locked ? `<span class="rec-tag tag-locked">当前锁定</span>` : ""}
         </div>
         <div style="text-align:right">
-          <div style="font-weight:800; color:#34d399; font-size:14px">${pct(b.win_rate)} 胜率</div>
-          <div style="font-size:11px; color:var(--text-muted)">选取 ${pct(b.pick_rate)} · ${(b.games || 0).toLocaleString()} 局</div>
+          <div style="font-weight:800; color:#34d399; font-size:13px">${pct(b.win_rate)} 胜率</div>
+          <div style="font-size:11px; color:var(--text-muted)">${escapeHtml(b.style_label || "")} · 选取 ${pct(b.pick_rate)}</div>
         </div>
       </div>`
     )
     .join("");
+}
+
+/* ---------------- AI Settings Modal ---------------- */
+
+function populateAiModelPresets(provider, currentModel = "") {
+  const presets = state.aiConfig?.presets || {
+    gemini: ["gemini-helium", "gemini-3.5-flash-lite", "gemini-4-neon"],
+    openai_compatible: ["deepseek-chat", "gpt-4o-mini"],
+  };
+  const list = presets[provider] || presets.gemini || [];
+  const sel = document.getElementById("selAiModelPreset");
+  sel.innerHTML = list.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+  if (list.includes(currentModel)) {
+    sel.value = currentModel;
+  }
+  const baseInp = document.getElementById("inpAiBaseUrl");
+  baseInp.placeholder =
+    provider === "gemini"
+      ? "留空默认 https://generativelanguage.googleapis.com/v1beta"
+      : "例如 https://api.deepseek.com/v1 或 https://api.openai.com/v1";
+}
+
+async function openAiModal() {
+  state.clearKeyOnSave = false;
+  document.getElementById("aiTestResult").classList.add("hidden");
+  document.getElementById("inpAiApiKey").value = "";
+  try {
+    const resp = await fetch("/api/ai/config");
+    const cfg = await resp.json();
+    state.aiConfig = cfg;
+    document.getElementById("chkAiEnabled").checked = Boolean(cfg.enabled);
+    document.getElementById("selAiProvider").value = cfg.provider || "gemini";
+    populateAiModelPresets(cfg.provider || "gemini", cfg.model || "");
+    document.getElementById("inpAiModel").value = cfg.model || "gemini-helium";
+    document.getElementById("inpAiBaseUrl").value = cfg.base_url || "";
+    document.getElementById("aiKeyStatusHint").textContent = cfg.has_api_key
+      ? `✅ 已保存 Key：${cfg.api_key_masked}（仅存于本地，不上传 Git）`
+      : "尚未保存 API Key";
+  } catch (err) {
+    showToast(`读取 AI 配置失败: ${err.message}`);
+  }
+  document.getElementById("aiModal").classList.remove("hidden");
+}
+
+function closeAiModal() {
+  document.getElementById("aiModal").classList.add("hidden");
+}
+
+async function testAiConnection() {
+  const resBox = document.getElementById("aiTestResult");
+  resBox.classList.remove("hidden");
+  resBox.className = "ai-test-result loading";
+  resBox.textContent = "⏳ 正在测试云端模型连通性...";
+
+  const payload = {
+    provider: document.getElementById("selAiProvider").value,
+    model: document.getElementById("inpAiModel").value.trim(),
+    base_url: document.getElementById("inpAiBaseUrl").value.trim(),
+  };
+  const keyVal = document.getElementById("inpAiApiKey").value.trim();
+  if (keyVal) payload.api_key = keyVal;
+
+  try {
+    const res = await apiPost("/api/ai/test", payload);
+    if (res.ok) {
+      resBox.className = "ai-test-result ok";
+      resBox.textContent = `✅ 连接成功！${res.model} · 延迟 ${res.latency_ms}ms · ${res.message}`;
+    } else {
+      resBox.className = "ai-test-result err";
+      resBox.textContent = `❌ ${res.message || "连接失败"}`;
+    }
+  } catch (err) {
+    resBox.className = "ai-test-result err";
+    resBox.textContent = `❌ 请求出错: ${err.message}`;
+  }
+}
+
+async function saveAiConfig() {
+  const payload = {
+    enabled: document.getElementById("chkAiEnabled").checked,
+    provider: document.getElementById("selAiProvider").value,
+    model: document.getElementById("inpAiModel").value.trim(),
+    base_url: document.getElementById("inpAiBaseUrl").value.trim(),
+    clear_api_key: state.clearKeyOnSave,
+  };
+  const keyVal = document.getElementById("inpAiApiKey").value.trim();
+  if (keyVal) payload.api_key = keyVal;
+
+  try {
+    const res = await apiPost("/api/ai/config", payload);
+    state.aiConfig = res.config;
+    state.clearKeyOnSave = false;
+    renderSnapshot(res.snapshot);
+    closeAiModal();
+    showToast(res.config.ready ? "🤖 AI 参谋已保存并启用！" : "AI 参谋配置已保存");
+  } catch (err) {
+    showToast(`保存 AI 配置失败: ${err.message}`);
+  }
+}
+
+async function triggerAiAnalyze(scope) {
+  try {
+    const res = await apiPost("/api/ai/analyze", { scope, force: true });
+    renderSnapshot(res.snapshot);
+    showToast("🤖 已提交云端 AI 异步分析，稍候 1~2 秒刷新结果");
+  } catch (err) {
+    showToast(err.message || "请先配置并启用 AI 参谋", 3500);
+    openAiModal();
+  }
 }
 
 /* ---------------- Actions & Modal Picker ---------------- */
@@ -1085,6 +1397,35 @@ async function init() {
   document.getElementById("pickerModal").addEventListener("click", (e) => {
     if (e.target.id === "pickerModal") closePicker();
   });
+
+  document.getElementById("btnAiSettings").addEventListener("click", openAiModal);
+  document.getElementById("btnCloseAiModal").addEventListener("click", closeAiModal);
+  document.getElementById("aiModal").addEventListener("click", (e) => {
+    if (e.target.id === "aiModal") closeAiModal();
+  });
+  document.getElementById("selAiProvider").addEventListener("change", (e) => {
+    const provider = e.target.value;
+    populateAiModelPresets(provider, "");
+    const firstPreset = document.getElementById("selAiModelPreset").value;
+    if (firstPreset) document.getElementById("inpAiModel").value = firstPreset;
+  });
+  document.getElementById("selAiModelPreset").addEventListener("change", (e) => {
+    document.getElementById("inpAiModel").value = e.target.value;
+  });
+  document.getElementById("inpAiApiKey").addEventListener("input", (e) => {
+    if (e.target.value.trim()) {
+      document.getElementById("chkAiEnabled").checked = true;
+    }
+  });
+  document.getElementById("btnAiClearKey").addEventListener("click", () => {
+    state.clearKeyOnSave = true;
+    document.getElementById("inpAiApiKey").value = "";
+    document.getElementById("aiKeyStatusHint").textContent = "将在保存时清除已存储的 API Key";
+  });
+  document.getElementById("btnAiTest").addEventListener("click", testAiConnection);
+  document.getElementById("btnAiSave").addEventListener("click", saveAiConfig);
+  document.getElementById("btnAiAnalyzeItems").addEventListener("click", () => triggerAiAnalyze("items"));
+  document.getElementById("btnAiAnalyzeAugs").addEventListener("click", () => triggerAiAnalyze("augments"));
   document.getElementById("pickerSearchInput").addEventListener("input", renderPickerItems);
   document.querySelectorAll("#pickerRarityFilters button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1098,7 +1439,10 @@ async function init() {
   });
 
   window.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closePicker();
+    if (e.key === "Escape") {
+      closePicker();
+      closeAiModal();
+    }
   });
 
   // Fast 450ms lightweight version polling for instant second-monitor reaction
