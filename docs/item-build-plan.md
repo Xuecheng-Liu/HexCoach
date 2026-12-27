@@ -1,7 +1,7 @@
 # HexCoach 实时动态出装推荐与云端 AI 参谋方案备忘（方案 A）
 
-> **状态**：已规划待定（选定方案 A：静态 5v5 阵容 + 已拿海克斯天命联动 + 局内 `2999` 实时装备 / KDA / 金币 + 可选云端模型 API 异步战术参谋）
-> **记录日期**：2026-12-26（2026-12-27 补充云端 AI 异步参谋层设计）
+> **状态**：✅ 已实现上线（阶段 1–5 全部完成，并已落地单屏左右同显布局与中英双语支持）
+> **记录日期**：2026-12-26（2026-12-27 完成云端 AI 参谋设计、全量代码落地、单屏排版与中英双语）
 > **结论**：完全合规且落地成本低。仅复用 Riot 官方只读本地接口 `127.0.0.1:2999` 与现有 `czgreat/aramhex-data` 统计同步管道，无需重写海克斯推荐主干，可作为独立增量模块平滑接入。可选的云端 AI 参谋层异步运行于确定性统计引擎之上（0 MB 本地显存占用，严格基于实时战局数据、真实 tooltip 原文与合法候选池进行有据推理），关闭、断网或超时时 100% 静默回落至纯统计引擎。
 
 ---
@@ -18,9 +18,9 @@
 | :--- | :--- | :--- | :--- |
 | `core_builds.json` | ✅ 已缓存 | 173 英雄有序核心三件套（胜率 / 出场率 / 场次） | 确定主流高胜率路线骨架（流派锁定基础） |
 | `hero_augment_items.json` | ✅ 已缓存 | 英雄 × 已拿海克斯 × 装备联动数据（含 `control` 对照组） | 计算海克斯“天命质变装”净胜率提升并高亮加权 |
-| `hero_items.json` | ⏳ 上游已有 | ~1.83 MB，单英雄 × 108 件成装胜率与样本数（在 `STATS_FILES_WANTED` 加一行即可增量同步） | **英雄适配护栏**：校验针对装在当前英雄上的真实胜率与出场样本 |
+| `hero_items.json` | ✅ 已接入 | ~1.83 MB，单英雄 × 108 件成装胜率与样本数（已加入 `STATS_FILES_WANTED` 增量同步） | **英雄适配护栏**：校验针对装在当前英雄上的真实胜率与出场样本 |
 | `item_metadata.json` | ✅ 已缓存 | 197 件装备价格（`total`）、合成去向（`into`）、属性标签（`types`）、图标 | 价格差额计算、合成树反查与基础属性分类 |
-| 四语种 `items.json`（CommunityDragon / Data Dragon） | ⏳ 待增量缓存 | `en_US` / `zh_MY` / `zh_TW` / `zh_CN` | 保证展示名称与客户端商店搜索词完全一致，并兼容 `12xxxx` 前缀的海克斯大乱斗模式特殊装备 ID |
+| 四语种 `items.json`（CommunityDragon / Data Dragon） | ✅ 已接入 | `en_US` / `zh_MY` / `zh_TW` / `zh_CN` | 保证展示名称与客户端商店搜索词完全一致，并兼容 `12xxxx` 前缀的海克斯大乱斗模式特殊装备 ID |
 
 ### 3. 局内实时数据（扩展 [riot_live.py](../hextool/riot_live.py)）
 在现有 `poll_live_client()` 中扩展读取以下只读字段：
@@ -84,7 +84,7 @@
 ### 1. 核心架构原则：统计打底 + Grounded 异步参谋（不裸猜、不卡节奏）
 - **统计与规则引擎仍是主干**：第一响应永远由本地统计引擎完成（`<50ms` 毫秒级兜底、真实胜率约束、零幻觉），**严禁让大模型凭预训练记忆脱离数据直接瞎猜数值或编造装备**。
 - **有据推理（Grounded Context）**：每次调用仅打包精简的结构化上下文——10 人实时英雄 / 装备 / KDA / 等级 / 己方 `currentGold`、已拿与候选海克斯的**真实多语种 tooltip 原文**、以及统计引擎筛选后的合法候选池（动态出装 Top 5~8 备选或 3 张海克斯卡胜率与样本数）。强制模型**仅在合法候选 ID 范围内**输出结构化 JSON（重排 / 纠偏建议、隐藏联动或冲突预警、1~2 句精炼大白话理由）。
-- **完全可插拔与静默降级**：支持一键开关；未填 API Key、断网、触发限流或超时（如 `4.0s`）时自动静默回落至纯统计规则引擎，不影响对局、OCR 或语音播报。
+- **完全可插拔与静默降级**：支持一键开关；未填 API Key、断网、触发限流或超时（默认 `12.0s`）时自动静默回落至纯统计规则引擎，不影响对局、OCR 或语音播报。
 
 ### 2. 双模块介入策略（快慢双轨）
 
@@ -95,46 +95,49 @@
 
 ### 3. 云端 API 选型、安全配置与成本控制
 - **零本地显存 & 轻量协议**：统一通过云端轻量快模型 API 调用，**0 MB 本地显存占用**（与本地离线语音包一致，不与游戏抢占 RTX 4070 显存）。后端新增 `hextool/ai_advisor.py`，直接复用现有 `requests` 支持两类主流协议，无需引入重型 SDK：
-  - **OpenAI 兼容接口（Chat Completions）**：原生适配 DeepSeek、OpenAI（`gpt-4o-mini` / `gpt-5-mini`）及各类中转/兼容网关；
-  - **Google Gemini REST API**：原生适配 `gemini-2.5-flash` 等轻量高速模型。
+  - **OpenAI 兼容接口（Chat Completions）**：原生适配 DeepSeek、OpenAI（`gpt-4o-mini`）及各类中转/兼容网关；
+  - **Google Gemini Interactions REST API**：默认端点 `https://generativelanguage.googleapis.com/v1beta/interactions`，默认模型 **`gemini-helium`**（预设 `gemini-helium` / `gemini-3.5-flash-lite` / `gemini-4-neon`，避开已废弃的 `gemini-2.5-*`），显式传入 `thinking_level: "low"` 并放宽 `max_output_tokens: 2048`（连通测试 `512`）防止思考 token 吃光正文导致 JSON 截断，默认超时 `12.0s`。
 - **本地密钥隔离**：API 配置保存于 `data_cache/ai_config.json`（`data_cache/` 已在 `.gitignore` 中忽略，绝不提交到代码仓库），同时支持环境变量覆盖：
+  - `HEXCOACH_AI_ENABLED`
   - `HEXCOACH_AI_PROVIDER`
   - `HEXCOACH_AI_BASE_URL`
   - `HEXCOACH_AI_MODEL`
   - `HEXCOACH_AI_API_KEY`
-- **防抖去重与单局预算**：按状态指纹（10 人装备 / 海克斯 / 候选池哈希）做内存缓存去重，避免重复发请求；单次请求控制约 `800–1,200` 输入 tokens、`200–350` 输出 tokens（JSON Mode / Structured Output），整局（约 `5~8` 次调用）总成本极低。
+  - `HEXCOACH_AI_TIMEOUT`
+- **防抖去重与单局预算**：按状态指纹（语言 / 10 人装备 / 海克斯 / 候选池哈希）做内存缓存去重，避免重复发请求（切换 `中文 ↔ EN` 自动隔离缓存）；单次请求精简上下文并启用 JSON Schema / JSON Mode，整局（约 `5~8` 次调用）总成本极低。
 
 ---
 
 ## 五、界面呈现与 Overlay 联动
 
 1. **副屏网页看板（[index.html](../hextool/static/index.html)）**
-   - 将右下角现有的静态“高胜率核心三件套参考”卡片升级为**实时动态出装顾问**模块：
-     - **顶部战局出装诊断条**：如 `敌方 AP 威胁 74%`、`敌方 2 坦堆甲 → 提前穿甲`、`队友已有重伤`、`已触发海克斯天命装`。
-     - **已购 6 格进度条 + 鞋子 + 下一件主推 & 针对备选卡片**：一眼看清客户端语种名称、价格、金币差额与推荐理由。
+   - 采用 **单屏左右同显布局**（移除冗余顶部播报总结横幅，免滚动一屏查看）：
+     - **左栏**：精简 1 行海克斯标题栏 + **3 张海克斯决策卡** + **双方 5v5 阵容卡片**；
+     - **右栏**：**实时动态出装顾问**（顶部威胁诊断条、AI 复核条、已购 6 格进度与金币条、动态鞋子、下一件主推 & 针对备选、核心三件套骨架与锁定标记）。
+   - **中英双语切换（`中文 | EN`）**：右上角提供一键切换开关并支持 `?lang=en` 链接；未手动锁定语言时，检测到英文客户端（`en_US`）自动切至英文。
    - **AI 战术参谋异步增强区**：
-     - 在动态出装卡片中预留“AI 战局复核 / 纠偏建议”轻量条（先显统计结果，1~2s 后平滑更新 AI 点评，附手动重算按钮）；
+     - 在动态出装卡片中内置“AI 战局复核 / 纠偏建议”轻量条（先显统计结果，1~2s 后平滑更新 AI 点评，附手动重算按钮）；
      - 在海克斯三选一卡片上支持异步浮现“AI 新卡评估 / 隐藏联动或避坑预警”角标（不打乱原有排序与语音播报节奏）；
-     - 在设置抽屉中提供云端 AI 开关、Provider / Model / Base URL / API Key 本地配置与一键连通性测试按钮。
+     - 顶部 **`🤖 AI 参谋`** 设置弹窗提供云端 AI 开关、Provider / Model / Base URL / API Key 本地配置与一键连通性测试按钮。
 2. **与单屏 Overlay 联动（[overlay-plan.md](./overlay-plan.md)）**
    - 未来启用单屏 PySide6 悬浮窗时，日常对线保持 0% 遮挡；按快捷键（如 `Alt+H` 或 `Tab`）唤出阵容诊断浮层时，可一并展示“当前金币 + 下一件推荐 + 简短理由”；若 AI 参谋已返回一句话出装点评，则同步附带展示。
 
 ---
 
-## 六、后续增量落地路线图
+## 六、增量落地路线图（均已完成）
 
-1. **阶段 1：数据与标签层**
-   - 在 [data_store.py](../hextool/data_store.py) 的 `STATS_FILES_WANTED` 增加 `hero_items.json` 增量同步，并补充四语种 `items.json` 缓存与 `12xxxx` ID 兼容回退。
-   - 在 [tags.py](../hextool/tags.py) 或新增 `hextool/item_tags.py` 中维护装备功能标签（重伤 / 破盾 / 穿甲 / 法穿 / 灼烧 / 百分比 / 护甲 / 魔抗 / 生命 / 救主灵刃 / 耀光 / 女神泪 / 鞋子等）与唯一被动互斥组。
-2. **阶段 2：局内实时快照层**
+1. **✅ 阶段 1：数据与标签层**（`hextool/data_store.py`、`hextool/item_tags.py`）
+   - 在 [data_store.py](../hextool/data_store.py) 的 `STATS_FILES_WANTED` 增加 `hero_items.json` 增量同步，并补充四语种 `items.json` 缓存与 `12xxxx` / `22xxxx` / `32xxxx` ID 兼容回退。
+   - 新增 [item_tags.py](../hextool/item_tags.py) 维护装备功能标签、唯一被动互斥组、实时属性画像与中英流派标签。
+2. **✅ 阶段 2：局内实时快照层**（`hextool/riot_live.py`、`hextool/server.py`）
    - 扩展 [riot_live.py](../hextool/riot_live.py) 的 `poll_live_client()`，解析 10 人 `items`、`scores`、`level`、`isDead`、`respawnTimer` 及 `/activeplayer` 的 `currentGold`。
    - 在 [server.py](../hextool/server.py) 将实时出装快照透传至 `/api/state`（同时保持离线模拟可用）。
-3. **阶段 3：推荐算法与单元测试**
-   - 新增 `hextool/item_recommender.py`，实现流派锁定、海克斯天命联动、动态物/魔威胁估算、堆抗检测、队友重伤去重、英雄适配护栏、互斥过滤与金币合成提示。
-   - 新增 `tests/test_item_recommender.py`，覆盖 AP 坦克识别、队友重伤去重、互斥过滤、天命装加权、离线降级与金币差额计算等关键场景。
-4. **阶段 4：副屏 UI 升级**
-   - 更新 [index.html](../hextool/static/index.html)、`app.js`、`style.css`，将右下角静态三件套替换为动态出装顾问面板，支持实时刷新与离线手动模拟。
-5. **阶段 5：可选云端 AI 异步参谋层（`hextool/ai_advisor.py`）**
-   - 实现 OpenAI 兼容 + Gemini REST 双协议轻量客户端、严格 JSON Schema 校验（候选 ID 白名单过滤防幻觉）、`4s` 超时静默降级与状态哈希去重缓存。
-   - 接入 [server.py](../hextool/server.py) 后台线程池：对动态出装按开局 / 阵亡 / 拿海克斯事件异步触发；对海克斯推荐在识别出卡后触发慢轨异步补盲（新卡 tooltip 评估 + 隐藏机制预警），通过 `/api/state` 增量下发。
-   - 前端设置区新增本地 `data_cache/ai_config.json` 管理与测试入口，并补充离线 Mock 单元测试 `tests/test_ai_advisor.py`（覆盖 JSON 合法性校验、非法 ID 拦截、超时降级、状态去重与无 Key 静默跳过）。
+3. **✅ 阶段 3：推荐算法与单元测试**（`hextool/item_recommender.py`、`tests/test_item_recommender.py`）
+   - 新增 [item_recommender.py](../hextool/item_recommender.py)，实现流派锁定、海克斯天命联动、动态物/魔威胁估算、堆抗检测、队友重伤去重、英雄适配护栏、互斥过滤、金币合成提示及英文输出支持。
+   - 新增 [test_item_recommender.py](../tests/test_item_recommender.py)，覆盖 AP 坦克识别、队友重伤去重、互斥过滤、天命装加权、离线降级、金币差额与英文模式。
+4. **✅ 阶段 4：副屏 UI 升级与双语支持**（`hextool/static/*`）
+   - 更新 [index.html](../hextool/static/index.html)、[app.js](../hextool/static/app.js)、[styles.css](../hextool/static/styles.css)，升级为单屏左右同显布局，右侧固定动态出装顾问面板，并完成 `中文 | EN` 全站双语支持。
+5. **✅ 阶段 5：可选云端 AI 异步参谋层**（`hextool/ai_advisor.py`、`tests/test_ai_advisor.py`）
+   - 实现 OpenAI 兼容 + Gemini Interactions REST 双协议轻量客户端（默认 `gemini-helium` + `thinking_level: "low"`、`max_output_tokens: 2048`）、严格候选 ID 白名单校验、`12s` 超时静默降级与按语言隔离的状态哈希去重缓存。
+   - 接入 [server.py](../hextool/server.py) 后台线程池：对动态出装按开局 / 阵亡 / 拿海克斯事件异步触发；对海克斯推荐在识别出卡后触发慢轨异步补盲，通过 `/api/state` 增量下发。
+   - 前端新增 **`🤖 AI 参谋`** 配置弹窗与一键连通测试，并完成离线 Mock 单元测试 [test_ai_advisor.py](../tests/test_ai_advisor.py)（当前全量 `23 passed`）。
